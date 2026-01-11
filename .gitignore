@@ -1,0 +1,38 @@
+# Node modules
+node_modules/
+
+# Android build files
+android/app/build/
+android/build/
+android/.gradle/
+android/local.properties
+android/.cxx/
+android/app/.cxx/
+*.iml
+*.apk
+*.aar
+
+# iOS build files
+ios/build/
+ios/Pods/
+ios/DerivedData/
+ios/*.xcworkspace
+ios/.xccheckout
+ios/*.moved-aside
+ios/*.db
+ios/*.perspectivev3
+
+# Expo 
+.expo/
+dist/
+
+# Environment variables & Keys 
+.env
+.env.local
+*.jks
+*.keystore
+google-services.json
+
+# System files
+.DS_Store
+Thumbs.db
