@@ -18,7 +18,6 @@ import { HomeScreenNavigationProp } from '../types/navigation';
 import { COLORS } from '../constants/Colors';
 import auth, { FirebaseAuthTypes } from '@react-native-firebase/auth';
 
-// 🔥 Firebase imports
 import firestore from '@react-native-firebase/firestore';
 
 type HomeScreenProps = {
@@ -73,7 +72,6 @@ function HomeScreen({ navigation }: HomeScreenProps): React.JSX.Element {
     null
   );
 
-  // 🔥 State חדש ל-Firebase
   const [deliveries, setDeliveries] = useState<Delivery[]>([]);
   const [trips, setTrips] = useState<Trip[]>([]);
   const [loading, setLoading] = useState(true);
@@ -82,7 +80,6 @@ function HomeScreen({ navigation }: HomeScreenProps): React.JSX.Element {
   const [_user, setUser] = useState<FirebaseAuthTypes.User | null>(auth().currentUser);
   const [userProfile, setUserProfile] = useState<any>(null);
 
-  // 🔥 קואורדינטות של ערים בישראל
   const cityCoordinates: { [key: string]: { latitude: number; longitude: number } } = {
     'תל אביב': { latitude: 32.0853, longitude: 34.7818 },
     'תל-אביב': { latitude: 32.0853, longitude: 34.7818 },
@@ -109,7 +106,6 @@ function HomeScreen({ navigation }: HomeScreenProps): React.JSX.Element {
     return cityCoordinates[normalized] || null;
   };
 
-  // ✅ HomeScreen לא מנהל Flow. רק טוען פרופיל לתצוגה (לפי currentUser)
   const getDriverStructure = useCallback((p: any) => {
     if (!p || p.role !== 'driver' || !p.driver) return null;
     return p.driver;
@@ -124,7 +120,6 @@ function HomeScreen({ navigation }: HomeScreenProps): React.JSX.Element {
       return;
     }
 
-    // Realtime על הפרופיל בלבד (לא auth listener, אין ניווט מפה)
     const unsubProfile = firestore()
       .collection('profiles')
       .doc(u.uid)
@@ -143,7 +138,6 @@ function HomeScreen({ navigation }: HomeScreenProps): React.JSX.Element {
     return () => unsubProfile();
   }, [getDriverStructure]);
 
-  // 🔥 פונקציה לטעינת משלוחים מ-Firebase (Real-time!)
   useEffect(() => {
     console.log('🔵 [HomeScreen] מתחיל האזנה ל-Firebase deliveries');
 
@@ -195,7 +189,6 @@ function HomeScreen({ navigation }: HomeScreenProps): React.JSX.Element {
     };
   }, []);
 
-  // 🔥 האזנה לנסיעות מ-Firebase
   useEffect(() => {
     const unsubscribe = firestore()
       .collection('trips')
@@ -241,7 +234,6 @@ function HomeScreen({ navigation }: HomeScreenProps): React.JSX.Element {
     return () => unsubscribe();
   }, []);
 
-  // 🔥 Pull to Refresh
   const onRefresh = () => {
     setRefreshing(true);
     setTimeout(() => setRefreshing(false), 1000);
@@ -353,7 +345,6 @@ function HomeScreen({ navigation }: HomeScreenProps): React.JSX.Element {
     { featureType: 'transit', elementType: 'labels.icon', stylers: [{ visibility: 'off' }] },
   ];
 
-  // 🔥 מסך טעינה
   if (loading) {
     return (
       <View style={[styles.container, styles.centerContent]}>

@@ -201,14 +201,12 @@ const handleGoogleSignIn = async () => {
     console.log('🔵 [GoogleSignIn] יוצר credential');
     const googleCredential = auth.GoogleAuthProvider.credential(idToken);
     
-    // הוסף timeout כדי לראות אם הקוד מגיע עד כאן
     setTimeout(() => {
       console.log('🔵 [GoogleSignIn] TIMEOUT - בדיקה שהקוד עדיין פועל');
     }, 100);
     
     console.log('🔵 [GoogleSignIn] מתחיל signInWithCredential...');
     
-    // נוסיף Promise.race כדי לראות אם זה תקוע
     const userCredential = await Promise.race([
       auth().signInWithCredential(googleCredential),
       new Promise((_, reject) => 
@@ -461,12 +459,12 @@ const styles = StyleSheet.create({
     elevation: 2,
   },
 googleButtonContent: {
-    flexDirection: 'row-reverse', // כדי שהאייקון יהיה בצד הנכון ביחס לטקסט
+    flexDirection: 'row-reverse',
     alignItems: 'center',
     justifyContent: 'center',
   },
   googleIcon: {
-    marginLeft: 10, // רווח בין האייקון לטקסט
+    marginLeft: 10,
   },
   googleButtonText: {
     color: COLORS.textPrimary,

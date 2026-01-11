@@ -21,13 +21,11 @@ import { StackNavigationProp } from '@react-navigation/stack';
 import { RootStackParamList } from '../types/navigation';
 import { COLORS } from '../constants/Colors';
 
-// ✅ DateTimePicker מובנה של React Native
 import DateTimePicker from '@react-native-community/datetimepicker';
 
 import auth, { FirebaseAuthTypes } from '@react-native-firebase/auth';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import firestore from '@react-native-firebase/firestore';
-// אחרי הimports הקיימים, הוסף:
 import { launchCamera, launchImageLibrary, ImagePickerResponse } from 'react-native-image-picker';
 import storage from '@react-native-firebase/storage';
 import { Image } from 'react-native';
@@ -51,7 +49,6 @@ const PACKAGE_ICONS: { [key: string]: string } = {
   'אחר': '📦',
 };
 
-// 🏙️ רשימת ערים בישראל
 const ISRAELI_CITIES = [
   'תל אביב-יפו',
   'ירושלים',
@@ -391,7 +388,7 @@ const saveDelivery = async (deliveryRef: any, profile: any, imageUrls: string[])
           setDateString('');
           setDescription('');
           setSelectedType('');
-          setImages([]); // 🆕 נקה תמונות
+          setImages([]);
           setStep(1);
           navigation.navigate('MainTabs');
         },
@@ -417,7 +414,6 @@ const saveDelivery = async (deliveryRef: any, profile: any, imageUrls: string[])
   const progress = (step / TOTAL_STEPS) * 100;
 
 
-    // 📸 בחירת תמונה מגלריה
   const pickImageFromGallery = () => {
     if (images.length >= 5) {
       Alert.alert('⚠️ מקסימום תמונות', 'ניתן להעלות עד 5 תמונות בלבד');
@@ -446,7 +442,6 @@ const saveDelivery = async (deliveryRef: any, profile: any, imageUrls: string[])
     );
   };
 
-  // 📸 צילום תמונה
   const takePhoto = () => {
     if (images.length >= 5) {
       Alert.alert('⚠️ מקסימום תמונות', 'ניתן להעלות עד 5 תמונות בלבד');
@@ -476,7 +471,6 @@ const saveDelivery = async (deliveryRef: any, profile: any, imageUrls: string[])
     );
   };
 
-  // 🗑️ מחיקת תמונה
   const removeImage = (index: number) => {
     Alert.alert(
       '🗑️ מחק תמונה?',
@@ -495,7 +489,6 @@ const saveDelivery = async (deliveryRef: any, profile: any, imageUrls: string[])
     );
   };
 
-  // ☁️ העלאת תמונות ל-Firebase Storage
   const uploadImages = async (userId: string, deliveryId: string): Promise<string[]> => {
     if (images.length === 0) return [];
 
@@ -520,7 +513,6 @@ const saveDelivery = async (deliveryRef: any, profile: any, imageUrls: string[])
     }
   };
 
-  // 📸 תפריט בחירת תמונה
   const showImagePickerMenu = () => {
     Alert.alert(
       '📸 הוסף תמונה',

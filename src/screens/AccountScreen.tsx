@@ -13,7 +13,7 @@ import auth from '@react-native-firebase/auth';
 import firestore from '@react-native-firebase/firestore';
 import { StackNavigationProp } from '@react-navigation/stack';
 import { RootStackParamList } from '../types/navigation';
-import { COLORS } from '../constants/Colors'; // הנחה לגבי נתיב הקובץ
+import { COLORS } from '../constants/Colors'; 
 
 type Props = { navigation: StackNavigationProp<RootStackParamList, 'MainTabs'> };
 

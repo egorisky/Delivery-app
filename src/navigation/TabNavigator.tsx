@@ -3,7 +3,6 @@ import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { View, Text, StyleSheet, Platform } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
-// ייבוא המסכים
 import HomeScreen from '../screens/HomeScreen';
 import AccountScreen from '../screens/AccountScreen'; 
 import { COLORS } from '../constants/Colors';
@@ -24,11 +23,11 @@ export default function TabNavigator() {
       screenOptions={{
         tabBarShowLabel: true, 
         headerShown: false,
-        tabBarActiveTintColor: COLORS.primary, // עודכן לטורקיז
-        tabBarInactiveTintColor: COLORS.textSecondary, // עודכן לאפור רך
+        tabBarActiveTintColor: COLORS.primary, 
+        tabBarInactiveTintColor: COLORS.textSecondary, 
         tabBarStyle: {
-          backgroundColor: COLORS.cardBackground, // עודכן לרקע כרטיס כהה
-          borderTopColor: COLORS.border, // עודכן לצבע הגבול שלך
+          backgroundColor: COLORS.cardBackground, 
+          borderTopColor: COLORS.border, 
           borderTopWidth: 1,
           height: Platform.OS === 'ios' ? 90 : 70, 
           paddingBottom: Platform.OS === 'ios' ? 30 : 12,
@@ -81,11 +80,11 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: COLORS.background, // צבע רקע ראשי
+    backgroundColor: COLORS.background,
   },
   placeholderText: {
     fontSize: 18,
     fontWeight: 'bold',
-    color: COLORS.textPrimary, // טקסט לבן
+    color: COLORS.textPrimary, 
   },
 });
