@@ -1,31 +1,98 @@
-# 🚚 DeliveryApp - Delivery & Logistics Platform
+# 🚚 DeliveryApp  
+פלטפורמת לוגיסטיקה ומשלוחים מבוססת React Native ו-Firebase.  
+האפליקציה מחברת בין **שולחים** לבין **נהגים/מובילים**, מאפשרת יצירת משלוחים עם מיקום מדויק, הצגה גיאוגרפית על מפה, וניהול תהליך ההובלה.
 
-פלטפורמת לוגיסטיקה ומשלוחים מבוססת **React Native** ו-**Firebase**. האפליקציה מאפשרת ניהול משלוחים בזמן אמת, חיבור בין שולחים למובילים, ומעקב גיאוגרפי.
+---
 
-## 🚀 סטטוס נוכחי (Status)
-המערכת נמצאת בשלבי פיתוח פעילים. 
-- [x] מערכת אימות משתמשים (Firebase Auth)
-- [x] התחברות חברתית (Google Sign-In)
-- [x] הגדרת פרופיל משתמש (שולח/מוביל) ושמירה ב-Firestore
-- [x] תשתית ניווט (React Navigation)
-- [ ] ניהול והזמנת משלוחים (בתהליך)
+## 🎯 מטרת הפרויקט
+לבנות תשתית scalable לאפליקציית משלוחים בסגנון *marketplace*:
+- שולחים מפרסמים משלוח
+- נהגים רואים משלוחים רלוונטיים על מפה
+- בהמשך: התאמה חכמה, סטטוסים ומעקב
 
-## 🛠 טכנולוגיות (Tech Stack)
-* **Frontend:** React Native (CLI)
-* **Backend/DB:** Firebase Firestore
-* **Auth:** Firebase Authentication & Google Sign-In
-* **Maps:** React Native Maps & Geolocation
+הפוקוס הנוכחי הוא **MVP יציב, מדויק גיאוגרפית, ונקי תשתיתית**.
 
-## 📋 דרישות מוקדמות (Prerequisites)
-לפני הרצת הפרויקט, וודא שמותקנים אצלך:
-* Node.js (LTS)
-* Android SDK & Emulator
-* Java JDK 17
-* `google-services.json` (יש להניח בתיקיית `android/app/`)
+---
 
-## ⚙️ הוראות הרצה (Setup & Run)
+## 🧱 ארכיטקטורה כללית
+- **Frontend**: React Native (CLI)
+- **Backend / DB**: Firebase Firestore
+- **Auth**: Firebase Authentication (Google Sign-In)
+- **Maps & Geo**:
+  - React Native Maps
+  - Google Places API (Autocomplete + Place Details)
+- **State & Flow**: מבוסס מסכים ו־Firestore (ללא Redux כרגע)
 
-1. **שכפול הפרויקט:**
-   ```bash
-   git clone [https://github.com/egorisky/Delivery-app.git](https://github.com/egorisky/Delivery-app.git)
-   cd Delivery-app
+---
+
+## ✅ מה כבר קיים (Current Features)
+
+### אימות ומשתמשים
+- Firebase Authentication
+- התחברות עם Google
+- יצירת פרופיל משתמש ב־Firestore
+- הבחנה בין תפקידים: `sender` / `driver`
+
+### משלוחים
+- יצירת משלוח חדש
+- שמירת נתוני משלוח מלאים ב־Firestore:
+  - פרטי שולח
+  - תיאור, משקל, מחיר, סוג חבילה
+  - תאריך
+- **בחירת מוצא ויעד באמצעות Google Places**
+  - Autocomplete אמיתי
+  - שמירת `placeId` + `lat/lng` לכל נקודה
+
+### מפה
+- תצוגת מפה לנהגים
+- הצגת נקודות איסוף (`originLatLng`)
+- תשתית מוכנה להוספת קווים, פילטרים ומרחקים
+
+### ניווט
+- React Navigation (Stack + Tabs)
+- Splash → Login → Profile Setup → Main Tabs
+
+---
+
+## 🧪 מה בתהליך (In Progress)
+- לוגיקת “נהג מתעניין במשלוח”
+- חיבור בין נהג לשולח (interestedDrivers)
+- שיפור מסך Home לפי סוג משתמש
+- ניקוי קוד ושבלונות ישנות
+
+---
+
+## 🗺️ תכנון לשבוע הקרוב
+> **עדכון שבועי – מתעדכן כל יום ראשון**
+
+- [✅] מיקום אמיתי של יצירת משלוח.
+- [ ] מיקום אמיתי של יצירת פרסום לשליח
+- [ ] הצגת מרחק ו־ETA למשלוח
+- [ ] הוספת Map preview למסך פרטי משלוח
+
+
+---
+
+## 🛠 Tech Stack
+- **React Native (CLI)**
+- **Firebase Firestore**
+- **Firebase Authentication**
+- **Google Places API (New)**
+- **React Native Maps**
+- **TypeScript**
+
+---
+
+## ⚙️ התקנה והרצה
+```bash
+git clone https://github.com/egorisky/Delivery-app.git
+cd Delivery-app
+npm install
+npx react-native run-android
+
+### דרישות מוקדמות
+- Node.js (LTS)
+- Java JDK 17
+- Android SDK + Emulator
+- חשבון Firebase פעיל
+- קובץ `google-services.json` בתיקייה:
