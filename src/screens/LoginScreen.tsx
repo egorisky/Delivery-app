@@ -7,7 +7,8 @@ import { RootStackParamList } from '../types/navigation';
 import { COLORS } from '../constants/Colors';
 
 
-import auth, { FirebaseAuthTypes } from '@react-native-firebase/auth';
+import firebase from '@react-native-firebase/app';
+import auth, { FirebaseAuthTypes, GoogleAuthProvider } from '@react-native-firebase/auth';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import firestore from '@react-native-firebase/firestore';
 
@@ -18,7 +19,7 @@ type LoginScreenProps = {
 };
 
 function LoginScreen({ navigation }: LoginScreenProps): React.JSX.Element {
-  const [isLogin] = useState(true);
+  const [isLogin, setIsLogin] = useState(true);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
@@ -58,7 +59,7 @@ const onAuthStateChanged = React.useCallback(async (user: FirebaseAuthTypes.User
         .doc(user.uid)
         .get();
 
-      const profile: any = snap.exists() ? snap.data() : null;
+      const profile: any = snap.exists ? snap.data() : null;
       console.log('🟡 [AuthStateChanged] פרופיל:', JSON.stringify(profile, null, 2));
 
       const isProfileComplete = (p: any) => {
@@ -99,6 +100,16 @@ const onAuthStateChanged = React.useCallback(async (user: FirebaseAuthTypes.User
     return subscriber;
   }, [onAuthStateChanged]);
 
+  const closeEmailPopup = () => {
+    setShowEmailPopup(false);
+    setLoading(false);
+    setEmail('');
+    setPassword('');
+    setName('');
+    setPhone('');
+    setIsLogin(true);
+  };
+
   // Handle email/password login
   const handleLogin = async () => {
     if (!email || !password) {
@@ -108,10 +119,14 @@ const onAuthStateChanged = React.useCallback(async (user: FirebaseAuthTypes.User
 
     setLoading(true);
     try {
-      await auth().signInWithEmailAndPassword(email, password);
+      const cred = await auth().signInWithEmailAndPassword(email.trim(), password);
+
+      // ✅ אם מישהו התחבר דרך אימייל אבל אין לו profiles doc (מקרה ישן) – ניצור בסיסי
+      await ensureProfileDoc(cred.user);
+
+      setShowEmailPopup(false);
     } catch (error: any) {
       let errorMessage = 'שגיאה בהתחברות';
-      
       switch (error.code) {
         case 'auth/user-not-found':
           errorMessage = 'משתמש לא נמצא';
@@ -122,55 +137,102 @@ const onAuthStateChanged = React.useCallback(async (user: FirebaseAuthTypes.User
         case 'auth/invalid-email':
           errorMessage = 'כתובת אימייל לא תקינה';
           break;
+        case 'auth/too-many-requests':
+          errorMessage = 'יותר מדי ניסיונות. נסה שוב מאוחר יותר';
+          break;
       }
-      
       Alert.alert('שגיאה', errorMessage);
     } finally {
       setLoading(false);
     }
   };
+
+
+  const ensureProfileDoc = async (user: FirebaseAuthTypes.User, extras?: any) => {
+  const ref = firestore().collection('profiles').doc(user.uid);
+  const snap = await ref.get();
+
+  // אם כבר יש פרופיל — לא נוגעים.
+  if (snap.exists) return;
+
+  // יוצרים פרופיל מינימלי (ProfileSetup ישלים role/accountType/driver וכו')
+  await ref.set(
+    {
+      uid: user.uid,
+      email: user.email || '',
+      fullNameOrCompany: extras?.fullNameOrCompany || user.displayName || '',
+      phone: extras?.phone || '',
+      role: extras?.role || null,
+      accountType: extras?.accountType || null,
+      createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+    },
+    { merge: true }
+  );
+};
+
 
   // Handle registration
-  const handleRegister = async () => {
-    if (!name || !email || !password || !phone) {
-      Alert.alert('שגיאה', 'אנא מלא את כל השדות');
-      return;
-    }
+const handleRegister = async () => {
+  if (!name || !email || !password || !phone) {
+    Alert.alert('שגיאה', 'אנא מלא את כל השדות');
+    return;
+  }
 
-    if (password.length < 6) {
-      Alert.alert('שגיאה', 'הסיסמה חייבת להיות באורך 6 תווים לפחות');
-      return;
-    }
+  if (password.length < 6) {
+    Alert.alert('שגיאה', 'הסיסמה חייבת להיות באורך 6 תווים לפחות');
+    return;
+  }
 
-    setLoading(true);
-    try {
-      const userCredential = await auth().createUserWithEmailAndPassword(email, password);
-      
-      await userCredential.user.updateProfile({
-        displayName: name,
-      });
+  setLoading(true);
+  try {
+    const userCredential = await auth().createUserWithEmailAndPassword(email.trim(), password);
 
-      Alert.alert('הצלחה', 'נרשמת בהצלחה!');
-    } catch (error: any) {
-      let errorMessage = 'שגיאה בהרשמה';
-      
-      switch (error.code) {
-        case 'auth/email-already-in-use':
-          errorMessage = 'כתובת האימייל כבר בשימוש';
-          break;
-        case 'auth/invalid-email':
-          errorMessage = 'כתובת אימייל לא תקינה';
-          break;
-        case 'auth/weak-password':
-          errorMessage = 'הסיסמה חלשה מדי';
-          break;
-      }
-      
-      Alert.alert('שגיאה', errorMessage);
-    } finally {
-      setLoading(false);
+    await userCredential.user.updateProfile({ displayName: name.trim() });
+
+    // ✅ יצירת פרופיל בסיסי בפיירסטור
+    await ensureProfileDoc(userCredential.user, {
+      fullNameOrCompany: name.trim(),
+      phone: phone.trim(),
+    });
+
+    setShowEmailPopup(false);
+    Alert.alert('הצלחה', 'נרשמת בהצלחה!');
+    // onAuthStateChanged כבר ינווט; אבל אפשר גם לשים fallback:
+    // navigation.replace('ProfileSetup');
+  } catch (error: any) {
+    let errorMessage = 'שגיאה בהרשמה';
+    switch (error.code) {
+      case 'auth/email-already-in-use':
+        errorMessage = 'כתובת האימייל כבר בשימוש';
+        break;
+      case 'auth/invalid-email':
+        errorMessage = 'כתובת אימייל לא תקינה';
+        break;
+      case 'auth/weak-password':
+        errorMessage = 'הסיסמה חלשה מדי';
+        break;
     }
-  };
+    Alert.alert('שגיאה', errorMessage);
+  } finally {
+    setLoading(false);
+  }
+};
+
+const handleForgotPassword = async () => {
+  const e = email.trim();
+  if (!e) {
+    Alert.alert('שגיאה', 'הכנס אימייל כדי לאפס סיסמה');
+    return;
+  }
+  try {
+    await auth().sendPasswordResetEmail(e);
+    Alert.alert('נשלח', 'שלחנו לינק לאיפוס סיסמה למייל');
+  } catch (error: any) {
+    Alert.alert('שגיאה', error?.message || 'נכשל לשלוח איפוס סיסמה');
+  }
+};
+
 
   // Handle Google Sign-In
 const handleGoogleSignIn = async () => {
@@ -199,21 +261,11 @@ const handleGoogleSignIn = async () => {
     }
 
     console.log('🔵 [GoogleSignIn] יוצר credential');
-    const googleCredential = auth.GoogleAuthProvider.credential(idToken);
-    
-    setTimeout(() => {
-      console.log('🔵 [GoogleSignIn] TIMEOUT - בדיקה שהקוד עדיין פועל');
-    }, 100);
-    
+    const googleCredential = GoogleAuthProvider.credential(idToken);
+
     console.log('🔵 [GoogleSignIn] מתחיל signInWithCredential...');
-    
-    const userCredential = await Promise.race([
-      auth().signInWithCredential(googleCredential),
-      new Promise((_, reject) => 
-        setTimeout(() => reject(new Error('Timeout after 10 seconds')), 10000)
-      )
-    ]) as any;
-    
+    const userCredential = await auth().signInWithCredential(googleCredential);
+
     console.log('🔵 [GoogleSignIn] signInWithCredential הסתיים!');
     console.log('🔵 [GoogleSignIn] הצלחה! UID:', userCredential.user?.uid);
     
@@ -274,20 +326,21 @@ return (
         onPress={handleEmailSignIn}
         disabled={loading}
       >
-        <Text style={styles.emailButtonText}>Continue With email</Text>
+        <Text style={styles.emailButtonText}>Continue with Email</Text>
       </TouchableOpacity>
     </View>
 
     {/* כאן ה־Modal לטופס אימייל */}
-    <Modal
-      visible={showEmailPopup}
-      animationType="slide"
-      transparent
-      onRequestClose={() => setShowEmailPopup(false)}
-    >
+<Modal
+  visible={showEmailPopup}
+  transparent
+  animationType="slide"
+  onRequestClose={closeEmailPopup} // ⬅️ חשוב (Android)
+>
       <View style={modalStyles.backdrop}>
         <View style={modalStyles.card}>
-          <Text style={styles.title}>{isLogin ? 'Sign In' : 'Sign Up'}</Text>
+          {/* כותרת משתנה לפי המצב */}
+          <Text style={styles.title}>{isLogin ? 'כניסה למערכת' : 'יצירת חשבון חדש'}</Text>
 
           <View style={styles.divider}>
             <View style={styles.dividerLine} />
@@ -295,20 +348,37 @@ return (
             <View style={styles.dividerLine} />
           </View>
 
+          {/* שדות שמופיעים רק בזמן הרשמה */}
           {!isLogin && (
-            <View style={styles.inputContainer}>
-              <Text style={styles.label}>שם מלא</Text>
-              <TextInput
-                style={styles.input}
-                value={name}
-                onChangeText={setName}
-                placeholder="הכניסו את השם המלא שלכם"
-                textAlign="right"
-                editable={!loading}
-              />
-            </View>
+            <>
+              <View style={styles.inputContainer}>
+                <Text style={styles.label}>שם מלא</Text>
+                <TextInput
+                  style={styles.input}
+                  value={name}
+                  onChangeText={setName}
+                  placeholder="הכניסו את השם המלא שלכם"
+                  textAlign="right"
+                  editable={!loading}
+                />
+              </View>
+
+              <View style={styles.inputContainer}>
+                <Text style={styles.label}>טלפון</Text>
+                <TextInput
+                  style={styles.input}
+                  value={phone}
+                  onChangeText={setPhone}
+                  placeholder="050-1234567"
+                  keyboardType="phone-pad"
+                  textAlign="right"
+                  editable={!loading}
+                />
+              </View>
+            </>
           )}
 
+          {/* שדות שמופיעים תמיד */}
           <View style={styles.inputContainer}>
             <Text style={styles.label}>אימייל</Text>
             <TextInput
@@ -323,21 +393,6 @@ return (
             />
           </View>
 
-          {!isLogin && (
-            <View style={styles.inputContainer}>
-              <Text style={styles.label}>טלפון</Text>
-              <TextInput
-                style={styles.input}
-                value={phone}
-                onChangeText={setPhone}
-                placeholder="050-1234567"
-                keyboardType="phone-pad"
-                textAlign="right"
-                editable={!loading}
-              />
-            </View>
-          )}
-
           <View style={styles.inputContainer}>
             <Text style={styles.label}>סיסמה</Text>
             <TextInput
@@ -351,6 +406,14 @@ return (
             />
           </View>
 
+          <TouchableOpacity onPress={handleForgotPassword} style={{ alignItems: 'center', marginTop: 6 }}>
+  <Text style={{ color: COLORS.primary, fontSize: 13 }}>
+    שכחתי סיסמה
+  </Text>
+</TouchableOpacity>
+
+
+          {/* כפתור פעולה ראשי */}
           <TouchableOpacity
             style={[styles.mainButton, loading && styles.disabledButton]}
             onPress={isLogin ? handleLogin : handleRegister}
@@ -360,20 +423,29 @@ return (
               <ActivityIndicator color="white" />
             ) : (
               <Text style={styles.mainButtonText}>
-                {isLogin ? 'התחברות' : 'הרשמה'}
+                {isLogin ? 'התחברות' : 'הרשמה וסיום'}
               </Text>
             )}
           </TouchableOpacity>
 
+          {/* כפתור החלפה בין הרשמה להתחברות - זה החלק שהיה חסר */}
           <TouchableOpacity
-            onPress={() => setShowEmailPopup(false)}
-            style={{ marginTop: 16, alignItems: 'center' }}
+            onPress={() => setIsLogin(!isLogin)}
+            style={styles.switchButton}
           >
-            <Text style={{ color: COLORS.textSecondary }}>סגירה</Text>
+            <Text style={styles.switchButtonText}>
+              {isLogin ? 'אין לך חשבון? צור חשבון חדש' : 'יש לך כבר חשבון? התחבר כאן'}
+            </Text>
           </TouchableOpacity>
+
+<TouchableOpacity onPress={closeEmailPopup}>
+  <Text>סגור</Text>
+</TouchableOpacity>
+
         </View>
       </View>
     </Modal>
+    
   </ScrollView>
 );
 

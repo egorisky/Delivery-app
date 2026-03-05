@@ -23,6 +23,7 @@ import { COLORS } from '../constants/Colors';
 
 import DateTimePicker from '@react-native-community/datetimepicker';
 
+import firebase from '@react-native-firebase/app';
 import auth, { FirebaseAuthTypes } from '@react-native-firebase/auth';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import firestore from '@react-native-firebase/firestore';
@@ -348,8 +349,8 @@ function CreateTripScreen({ navigation }: CreateTripScreenProps): React.JSX.Elem
         driverLicensePlate: driverInfo.licensePlate || '',
         
         status: 'active',
-        createdAt: firestore.FieldValue.serverTimestamp(),
-        updatedAt: firestore.FieldValue.serverTimestamp(),
+        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
         views: 0,
         interestedCustomers: [],
       };

@@ -16,6 +16,7 @@ import {
   Platform,
   Animated,
   Dimensions,
+  PermissionsAndroid,
 } from 'react-native';
 import { StackNavigationProp } from '@react-navigation/stack';
 import { RootStackParamList } from '../types/navigation';
@@ -23,14 +24,13 @@ import { COLORS } from '../constants/Colors';
 
 import DateTimePicker from '@react-native-community/datetimepicker';
 
+import firebase from '@react-native-firebase/app';
 import auth, { FirebaseAuthTypes } from '@react-native-firebase/auth';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import firestore from '@react-native-firebase/firestore';
 import { launchCamera, launchImageLibrary, ImagePickerResponse } from 'react-native-image-picker';
 import storage from '@react-native-firebase/storage';
 import { Image } from 'react-native';
-
-
 
 const { width } = Dimensions.get('window');
 
@@ -49,48 +49,13 @@ const PACKAGE_ICONS: { [key: string]: string } = {
   'אחר': '📦',
 };
 
-const ISRAELI_CITIES = [
-  'תל אביב-יפו',
-  'ירושלים',
-  'חיפה',
-  'ראשון לציון',
-  'פתח תקווה',
-  'אשדוד',
-  'נתניה',
-  'באר שבע',
-  'בני ברק',
-  'חולון',
-  'רמת גן',
-  'אשקלון',
-  'רחובות',
-  'בת ים',
-  'כפר סבא',
-  'חדרה',
-  'הרצליה',
-  'מודיעין-מכבים-רעות',
-  'נצרת',
-  'לוד',
-  'רעננה',
-  'רמלה',
-  'קריית אתא',
-  'קריית גת',
-  'קריית מוצקין',
-  'נהריה',
-  'גבעתיים',
-  'יבנה',
-  'רמת השרון',
-  'אור יהודה',
-  'קריית ביאליק',
-  'כרמיאל',
-  'אופקים',
-  'טבריה',
-  'עכו',
-  'אילת',
-  'נס ציונה',
-  'הוד השרון',
-  'עפולה',
-  'בית שמש',
-];
+const GOOGLE_PLACES_KEY = 'AIzaSyCorfiUip5R-_wv9yk8X42hn3P2QW4kn3I';
+
+  type PlacePrediction = { description: string; place_id: string };
+
+const generateDeliveryCode = (): string => {
+  return Math.floor(1000 + Math.random() * 9000).toString();
+};
 
 function CreateDeliveryScreen({ navigation }: CreateDeliveryScreenProps): React.JSX.Element {
   // States
@@ -100,6 +65,7 @@ function CreateDeliveryScreen({ navigation }: CreateDeliveryScreenProps): React.
   const [destination, setDestination] = useState('');
   const [price, setPrice] = useState('');
   const [weight, setWeight] = useState('');
+  const [receiverPhone, setReceiverPhone] = useState('');
   const [date, setDate] = useState(new Date());
   const [dateString, setDateString] = useState('');
   const [showDatePicker, setShowDatePicker] = useState(false);
@@ -116,8 +82,13 @@ function CreateDeliveryScreen({ navigation }: CreateDeliveryScreenProps): React.
   const [destinationQuery, setDestinationQuery] = useState('');
   const [showOriginSuggestions, setShowOriginSuggestions] = useState(false);
   const [showDestinationSuggestions, setShowDestinationSuggestions] = useState(false);
-  const [originSuggestions, setOriginSuggestions] = useState<string[]>([]);
-  const [destinationSuggestions, setDestinationSuggestions] = useState<string[]>([]);
+  const [originSuggestions, setOriginSuggestions] = useState<PlacePrediction[]>([]);
+  const [destinationSuggestions, setDestinationSuggestions] = useState<PlacePrediction[]>([]);
+
+  const [originPlaceId, setOriginPlaceId] = useState<string | null>(null);
+  const [destinationPlaceId, setDestinationPlaceId] = useState<string | null>(null);
+  const [originLatLng, setOriginLatLng] = useState<{ lat: number; lng: number } | null>(null);
+  const [destinationLatLng, setDestinationLatLng] = useState<{ lat: number; lng: number } | null>(null);
   
   // Animation values
   const [slideAnim] = useState(new Animated.Value(0));
@@ -131,6 +102,23 @@ function CreateDeliveryScreen({ navigation }: CreateDeliveryScreenProps): React.
       offlineAccess: true,
     });
   }, []);
+
+  async function ensureCameraPermission(): Promise<boolean> {
+  if (Platform.OS !== 'android') return true;
+
+  const granted = await PermissionsAndroid.request(
+    PermissionsAndroid.PERMISSIONS.CAMERA,
+    {
+      title: 'הרשאת מצלמה',
+      message: 'צריך מצלמה כדי לצלם תמונה למשלוח',
+      buttonPositive: 'אישור',
+      buttonNegative: 'ביטול',
+    }
+  );
+
+  return granted === PermissionsAndroid.RESULTS.GRANTED;
+}
+
 
   const onAuthStateChanged = useCallback(
     async (currentUser: FirebaseAuthTypes.User | null) => {
@@ -168,35 +156,70 @@ function CreateDeliveryScreen({ navigation }: CreateDeliveryScreenProps): React.
     return subscriber;
   }, [onAuthStateChanged]);
 
-  // 🔍 Filter cities
-  const filterCities = (query: string): string[] => {
-    if (!query || query.length < 2) return [];
-    return ISRAELI_CITIES.filter((city) =>
-      city.includes(query)
-    ).slice(0, 5);
-  };
-
   // Origin autocomplete
   useEffect(() => {
-    if (originQuery.length >= 2) {
-      const suggestions = filterCities(originQuery);
-      setOriginSuggestions(suggestions);
-      setShowOriginSuggestions(suggestions.length > 0);
-    } else {
-      setShowOriginSuggestions(false);
-    }
+    const t = setTimeout(async () => {
+      const list = await fetchPlacePredictions(originQuery);
+      setOriginSuggestions(list.slice(0, 6));
+      setShowOriginSuggestions(list.length > 0);
+    }, 250);
+
+    return () => clearTimeout(t);
   }, [originQuery]);
 
-  // Destination autocomplete
   useEffect(() => {
-    if (destinationQuery.length >= 2) {
-      const suggestions = filterCities(destinationQuery);
-      setDestinationSuggestions(suggestions);
-      setShowDestinationSuggestions(suggestions.length > 0);
-    } else {
-      setShowDestinationSuggestions(false);
-    }
+    const t = setTimeout(async () => {
+      const list = await fetchPlacePredictions(destinationQuery);
+      setDestinationSuggestions(list.slice(0, 6));
+      setShowDestinationSuggestions(list.length > 0);
+    }, 250);
+
+    return () => clearTimeout(t);
   }, [destinationQuery]);
+
+
+
+const fetchPlacePredictions = async (query: string): Promise<PlacePrediction[]> => {
+  if (!query || query.trim().length < 2) return [];
+
+  const url =
+    `https://maps.googleapis.com/maps/api/place/autocomplete/json` +
+    `?input=${encodeURIComponent(query.trim())}` +
+    `&key=${GOOGLE_PLACES_KEY}` +
+    `&language=iw` +
+    `&components=country:il`;
+
+  const res = await fetch(url);
+  const json = await res.json();
+
+  if (json.status !== 'OK') return [];
+  return (json.predictions || []).map((p: any) => ({
+    description: p.description,
+    place_id: p.place_id,
+  }));
+};
+
+const fetchPlaceDetails = async (placeId: string) => {
+  const url =
+    `https://maps.googleapis.com/maps/api/place/details/json` +
+    `?place_id=${encodeURIComponent(placeId)}` +
+    `&key=${GOOGLE_PLACES_KEY}` +
+    `&language=iw` +
+    `&fields=formatted_address,geometry`;
+
+  const res = await fetch(url);
+  const json = await res.json();
+
+  if (json.status !== 'OK') throw new Error('Place details failed');
+
+  const r = json.result;
+  return {
+    address: r.formatted_address as string,
+    lat: r.geometry.location.lat as number,
+    lng: r.geometry.location.lng as number,
+  };
+};
+
 
   // 📅 Date formatting
   const formatDate = (date: Date) => {
@@ -285,8 +308,11 @@ function CreateDeliveryScreen({ navigation }: CreateDeliveryScreenProps): React.
     }
   };
 
+  const isValidIsraeliPhone = (value: string) =>
+    /^05\d{8}$/.test(value.replace(/\s/g, ''));
+
   const handleSubmit = async () => {
-    if (!title || !origin || !destination || !price || !weight || !selectedType || !dateString) {
+    if (!title || !origin || !destination || !price || !weight || !selectedType || !dateString || !receiverPhone.trim()) {
       Alert.alert('שגיאה', 'אנא מלא את כל השדות הנדרשים');
       return;
     }
@@ -294,6 +320,15 @@ function CreateDeliveryScreen({ navigation }: CreateDeliveryScreenProps): React.
     if (!user) {
       Alert.alert('שגיאה', 'עליך להיות מחובר כדי לפרסם משלוח');
       navigation.navigate('Login');
+      return;
+    }
+
+    const trimmedReceiverPhone = receiverPhone.trim();
+    if (!isValidIsraeliPhone(trimmedReceiverPhone)) {
+      Alert.alert(
+        'מספר טלפון לא תקין',
+        'אנא הזן מספר ישראלי תקין למקבל (מתחיל ב-05 ו-10 ספרות, למשל 0501234567).'
+      );
       return;
     }
 
@@ -330,72 +365,93 @@ function CreateDeliveryScreen({ navigation }: CreateDeliveryScreenProps): React.
       await saveDelivery(deliveryRef, profile, imageUrls);
 
     } catch (error: any) {
-      let errorMessage = 'שגיאה בפרסום המשלוח';
-      if (error.code === 'permission-denied') {
-        errorMessage = 'אין לך הרשאה לפרסם משלוחים';
-      } else if (error.code === 'unavailable') {
-        errorMessage = 'שירות Firebase לא זמין כרגע';
+      const systemError = error?.message || String(error);
+      let errorMessage = systemError;
+      if (error?.code === 'permission-denied') {
+        errorMessage =
+          'אין לך הרשאה לפרסם משלוחים. וודא שהתחברת בהצלחה (Google / אימייל) ושה-SHA-1 של הבנייה רשום ב-Firebase Console.\n\n' + systemError;
+      } else if (error?.code === 'unavailable') {
+        errorMessage = 'שירות Firebase לא זמין כרגע.\n\n' + systemError;
       }
-      Alert.alert('❌ שגיאה', errorMessage);
+      Alert.alert('שגיאה בפרסום', errorMessage);
     } finally {
       setLoading(false);
     }
   };
 
-// פונקציית עזר לשמירת המשלוח
 const saveDelivery = async (deliveryRef: any, profile: any, imageUrls: string[]) => {
   const deliveryData = {
     title: title.trim(),
+
     origin: origin.trim(),
     destination: destination.trim(),
+
+    // ✅ Google Places
+    originPlaceId: originPlaceId || null,
+    destinationPlaceId: destinationPlaceId || null,
+    originLatLng: originLatLng || null,
+    destinationLatLng: destinationLatLng || null,
+
     price: parseFloat(price),
     weight: weight.trim(),
     date: dateString,
     dateObject: date.toISOString(),
     packageType: selectedType,
     description: description.trim() || '',
-    images: imageUrls, // 🆕 תמונות!
-    imageCount: imageUrls.length, // 🆕 ספירת תמונות
+    receiverPhone: receiverPhone.trim(),
+
+    images: imageUrls,
+    imageCount: imageUrls.length,
+
     createdBy: user!.uid,
     createdByName: profile?.fullNameOrCompany || user!.displayName || 'משתמש',
     createdByEmail: user!.email || '',
     createdByPhone: profile?.phone || '',
+
+    deliveryCode: generateDeliveryCode(),
     status: 'active',
-    createdAt: firestore.FieldValue.serverTimestamp(),
-    updatedAt: firestore.FieldValue.serverTimestamp(),
+    createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+    updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
     views: 0,
     interestedDrivers: [],
   };
 
   await deliveryRef.set(deliveryData);
 
+  const deliveryId = deliveryRef.id;
   Alert.alert(
     '🎉 מעולה!',
-    `המשלוח פורסם בהצלחה${imageUrls.length > 0 ? ` עם ${imageUrls.length} תמונות` : ''}`,
+    `המשלוח פורסם בהצלחה${imageUrls.length > 0 ? ` עם ${imageUrls.length} תמונות` : ''}. שתף את קוד האימות עם המקבל.`,
     [
       {
-        text: 'צפה במשלוחים',
+        text: 'צפה במשלוח ושתף קוד',
         onPress: () => {
-          // Reset form
           setTitle('');
           setOrigin('');
           setOriginQuery('');
+          setOriginPlaceId(null);
+          setOriginLatLng(null);
           setDestination('');
           setDestinationQuery('');
+          setDestinationPlaceId(null);
+          setDestinationLatLng(null);
           setPrice('');
           setWeight('');
+          setReceiverPhone('');
           setDate(new Date());
           setDateString('');
           setDescription('');
           setSelectedType('');
           setImages([]);
           setStep(1);
-          navigation.navigate('MainTabs');
+          navigation.navigate('DeliveryDetails', { deliveryId });
         },
       },
     ]
   );
 };
+
+
   const handleCancel = () => {
     Alert.alert(
       '🤔 לצאת?',
@@ -441,35 +497,43 @@ const saveDelivery = async (deliveryRef: any, profile: any, imageUrls: string[])
       }
     );
   };
+const takePhoto = async () => {
+  if (images.length >= 5) {
+    Alert.alert('⚠️ מקסימום תמונות', 'ניתן להעלות עד 5 תמונות בלבד');
+    return;
+  }
 
-  const takePhoto = () => {
-    if (images.length >= 5) {
-      Alert.alert('⚠️ מקסימום תמונות', 'ניתן להעלות עד 5 תמונות בלבד');
-      return;
-    }
+  const ok = await ensureCameraPermission();
+  if (!ok) {
+    Alert.alert('שגיאה', 'אין הרשאת מצלמה');
+    return;
+  }
 
-    launchCamera(
-      {
-        mediaType: 'photo',
-        quality: 0.8,
-        maxWidth: 1200,
-        maxHeight: 1200,
-        saveToPhotos: true,
-      },
-      (response: ImagePickerResponse) => {
-        if (response.didCancel) {
-          console.log('ביטול צילום');
-        } else if (response.errorCode) {
-          Alert.alert('שגיאה', 'לא ניתן לצלם תמונה');
-        } else if (response.assets && response.assets.length > 0) {
-          const uri = response.assets[0].uri;
-          if (uri) {
-            setImages([...images, uri]);
-          }
-        }
+  launchCamera(
+    {
+      mediaType: 'photo',
+      quality: 0.8,
+      maxWidth: 1200,
+      maxHeight: 1200,
+      saveToPhotos: false,
+    },
+    (response) => {
+      if (response.didCancel) return;
+
+      if (response.errorCode) {
+        console.log('CAMERA errorCode:', response.errorCode);
+        console.log('CAMERA errorMessage:', response.errorMessage);
+        Alert.alert('שגיאה', `לא ניתן לצלם תמונה (${response.errorCode})`);
+        return;
       }
-    );
-  };
+
+      const uri = response.assets?.[0]?.uri;
+      if (uri) {
+        setImages(prev => [...prev, uri]);
+      }
+    }
+  );
+};
 
   const removeImage = (index: number) => {
     Alert.alert(
@@ -672,6 +736,10 @@ const saveDelivery = async (deliveryRef: any, profile: any, imageUrls: string[])
                 onChangeText={(text) => {
                   setOriginQuery(text);
                   setOrigin(text);
+
+                  // אם המשתמש מקליד ידנית — מנקה בחירה קודמת
+                  setOriginPlaceId(null);
+                  setOriginLatLng(null);
                 }}
                 placeholder="התחל להקליד עיר..."
                 placeholderTextColor={COLORS.textSecondary}
@@ -684,27 +752,36 @@ const saveDelivery = async (deliveryRef: any, profile: any, imageUrls: string[])
               
               {showOriginSuggestions && originSuggestions.length > 0 && (
                 <View style={styles.suggestionsContainer}>
-                  {originSuggestions.map((city, index) => (
-                    <TouchableOpacity
-                      key={index}
-                      style={styles.suggestionItem}
-                      onPress={() => {
-                        setOrigin(city);
-                        setOriginQuery(city);
+                {originSuggestions.map((p, index) => (
+                  <TouchableOpacity
+                    key={p.place_id}
+                    style={styles.suggestionItem}
+                    onPress={async () => {
+                      try {
+                        const details = await fetchPlaceDetails(p.place_id);
+                        setOrigin(details.address);
+                        setOriginQuery(details.address);
+                        setOriginPlaceId(p.place_id);
+                        setOriginLatLng({ lat: details.lat, lng: details.lng });
                         setShowOriginSuggestions(false);
-                      }}
-                    >
-                      <Text style={styles.suggestionText}>📍 {city}</Text>
-                    </TouchableOpacity>
-                  ))}
+                      } catch {
+                        Alert.alert('שגיאה', 'נכשל להביא פרטי כתובת');
+                      }
+                    }}
+                  >
+                    <Text style={styles.suggestionText}>📍 {p.description}</Text>
+                  </TouchableOpacity>
+                ))}
+
                 </View>
               )}
 
-              {origin && !showOriginSuggestions && (
+              {originPlaceId && origin && !showOriginSuggestions && (
                 <View style={styles.selectedBox}>
                   <Text style={styles.selectedText}>✓ {origin}</Text>
                 </View>
               )}
+
             </View>
 
             {/* Destination */}
@@ -716,7 +793,12 @@ const saveDelivery = async (deliveryRef: any, profile: any, imageUrls: string[])
                 onChangeText={(text) => {
                   setDestinationQuery(text);
                   setDestination(text);
+
+                  // ✅ אם המשתמש מקליד ידנית אחרי שבחר מקום – מנקים בחירה קודמת
+                  setDestinationPlaceId(null);
+                  setDestinationLatLng(null);
                 }}
+
                 placeholder="התחל להקליד עיר..."
                 placeholderTextColor={COLORS.textSecondary}
                 textAlign="right"
@@ -728,23 +810,31 @@ const saveDelivery = async (deliveryRef: any, profile: any, imageUrls: string[])
               
               {showDestinationSuggestions && destinationSuggestions.length > 0 && (
                 <View style={styles.suggestionsContainer}>
-                  {destinationSuggestions.map((city, index) => (
-                    <TouchableOpacity
-                      key={index}
-                      style={styles.suggestionItem}
-                      onPress={() => {
-                        setDestination(city);
-                        setDestinationQuery(city);
+                {destinationSuggestions.map((p) => (
+                  <TouchableOpacity
+                    key={p.place_id}
+                    style={styles.suggestionItem}
+                    onPress={async () => {
+                      try {
+                        const details = await fetchPlaceDetails(p.place_id);
+                        setDestination(details.address);
+                        setDestinationQuery(details.address);
+                        setDestinationPlaceId(p.place_id);
+                        setDestinationLatLng({ lat: details.lat, lng: details.lng });
                         setShowDestinationSuggestions(false);
-                      }}
-                    >
-                      <Text style={styles.suggestionText}>🎯 {city}</Text>
-                    </TouchableOpacity>
-                  ))}
+                      } catch {
+                        Alert.alert('שגיאה', 'נכשל להביא פרטי כתובת');
+                      }
+                    }}
+                  >
+                    <Text style={styles.suggestionText}>🎯 {p.description}</Text>
+                  </TouchableOpacity>
+                ))}
+
                 </View>
               )}
 
-              {destination && !showDestinationSuggestions && (
+              {destinationPlaceId && destination && !showDestinationSuggestions && (
                 <View style={styles.selectedBox}>
                   <Text style={styles.selectedText}>✓ {destination}</Text>
                 </View>
@@ -790,7 +880,7 @@ const saveDelivery = async (deliveryRef: any, profile: any, imageUrls: string[])
             <View style={styles.stepHeader}>
               <Text style={styles.stepNumber}>שלב 3</Text>
               <Text style={styles.stepTitle}>פרטים אחרונים</Text>
-              <Text style={styles.stepSubtitle}>מחיר ומשקל</Text>
+              <Text style={styles.stepSubtitle}>מחיר, משקל ופרטי מקבל</Text>
             </View>
 
             <View style={styles.section}>
@@ -819,6 +909,20 @@ const saveDelivery = async (deliveryRef: any, profile: any, imageUrls: string[])
                 onChangeText={setWeight}
                 placeholder="לדוגמה: 2 ק״ג"
                 placeholderTextColor={COLORS.textSecondary}
+                textAlign="right"
+                editable={!loading}
+              />
+            </View>
+
+            <View style={styles.section}>
+              <Text style={styles.sectionLabel}>📱 טלפון של המקבל *</Text>
+              <TextInput
+                style={styles.input}
+                value={receiverPhone}
+                onChangeText={setReceiverPhone}
+                placeholder="לדוגמה: 0501234567"
+                placeholderTextColor={COLORS.textSecondary}
+                keyboardType="phone-pad"
                 textAlign="right"
                 editable={!loading}
               />
