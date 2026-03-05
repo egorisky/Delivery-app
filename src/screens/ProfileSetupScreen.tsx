@@ -35,6 +35,10 @@ export default function ProfileSetupScreen({ navigation }: Props) {
   const [step, setStep] = useState(1);
   
   // States
+  const [idNumber, setIdNumber] = useState(''); // ת.ז או דרכון
+  const [licensePlate, setLicensePlate] = useState(''); // מספר רישוי (לנהג)
+  const [capacityVolume, setCapacityVolume] = useState(''); // קיבולת פנויה/נפח
+
   const [role, setRole] = useState<'sender' | 'driver' | 'receiver'>('sender');
   const [accountType, setAccountType] = useState<'personal' | 'business'>('personal');
   const [fullNameOrCompany, setFullNameOrCompany] = useState('');
@@ -60,30 +64,45 @@ export default function ProfileSetupScreen({ navigation }: Props) {
     });
   };
 
-  const handleSave = async () => {
-    if (!fullNameOrCompany || !phone) {
-      Alert.alert('חסר מידע', 'אנא מלא שם וטלפון');
-      return;
-    }
-    try {
-      setSaving(true);
-      const now = Date.now();
-      await firestore().collection('profiles').doc(uid!).set({
-        uid, role, accountType,
-        fullNameOrCompany: fullNameOrCompany.trim(),
-        phone: phone.trim(),
-        driver: role === 'driver' ? { vehicleType, maxWeightKg: Number(maxWeightKg), verificationStatus: 'pending' } : null,
-        updatedAt: now,
-        createdAt: now,
-      }, { merge: true });
+const handleSave = async () => {
+  if (!fullNameOrCompany || !phone || !idNumber) {
+    Alert.alert('חסר מידע', 'אנא מלא שם, טלפון ומספר זהות');
+    return;
+  }
+  
+  try {
+    setSaving(true);
+    const now = Date.now();
+    const profileData: any = {
+      uid,
+      role,
+      accountType,
+      fullNameOrCompany: fullNameOrCompany.trim(),
+      phone: phone.trim(),
+      idNumber: idNumber.trim(), // שמירת ת.ז ב-Firebase
+      updatedAt: now,
+      createdAt: now,
+    };
 
-      navigation.replace('MainTabs');
-    } catch (e: any) {
-      Alert.alert('שגיאה', 'משהו השתבש בשמירה');
-    } finally {
-      setSaving(false);
+    // נתונים ספציפיים לנהג
+    if (role === 'driver') {
+      profileData.driver = {
+        vehicleType,
+        maxWeightKg: Number(maxWeightKg),
+        licensePlate: licensePlate.trim(), // שמירת מספר רישוי
+        capacityVolume: capacityVolume.trim(), // שמירת נפח/קיבולת
+        verificationStatus: 'pending'
+      };
     }
-  };
+
+    await firestore().collection('profiles').doc(uid!).set(profileData, { merge: true });
+    navigation.replace('MainTabs');
+  } catch (e) {
+    Alert.alert('שגיאה', 'משהו השתבש בשמירה ב-Firebase');
+  } finally {
+    setSaving(false);
+  }
+};
 
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.container}>
@@ -93,7 +112,7 @@ export default function ProfileSetupScreen({ navigation }: Props) {
         </View>
         {step > 1 && (
           <TouchableOpacity onPress={prevStep} style={styles.backBtn}>
-            <Text style={styles.backText}>← חזרה</Text>
+            <Text style={styles.backText}>←</Text>
           </TouchableOpacity>
         )}
       </View>
@@ -110,7 +129,7 @@ export default function ProfileSetupScreen({ navigation }: Props) {
               <View style={styles.roleGrid}>
                 {[
                   { id: 'sender', title: 'אני שולח חבילות', desc: 'צריך להעביר משהו', icon: '📦' },
-                  { id: 'driver', title: 'אני מוביל', desc: 'רוצה להרוויח מהדרך', icon: '🚛' },
+                  { id: 'driver', title: 'אני מוביל', desc: 'רוצה להרוויח ממשלוחים', icon: '🚛' },
                   { id: 'receiver', title: 'אני מקבל', desc: 'ממתין למשלוח עבורי', icon: '🏠' },
                 ].map((item) => (
                   <TouchableOpacity 
@@ -159,6 +178,14 @@ export default function ProfileSetupScreen({ navigation }: Props) {
               />
               <TextInput 
                 style={styles.bigInput} 
+                placeholder="מספר תעודת זהות / דרכון" 
+                value={idNumber} 
+                onChangeText={setIdNumber}
+                keyboardType="number-pad"
+                placeholderTextColor={COLORS.textSecondary}
+              />
+              <TextInput 
+                style={styles.bigInput} 
                 placeholder="מספר טלפון לתיאום" 
                 value={phone} 
                 onChangeText={setPhone}
@@ -187,6 +214,30 @@ export default function ProfileSetupScreen({ navigation }: Props) {
                 ))}
               </View>
 
+              <TextInput 
+                style={styles.bigInput} 
+                placeholder="משקל מקסימלי להובלה (ק״ג)" 
+                value={maxWeightKg} 
+                onChangeText={setMaxWeightKg}
+                keyboardType="numeric"
+                placeholderTextColor={COLORS.textSecondary}
+              />
+
+              <TextInput 
+                style={styles.bigInput} 
+                placeholder="מספר רישוי רכב" 
+                value={licensePlate} 
+                onChangeText={setLicensePlate}
+                placeholderTextColor={COLORS.textSecondary}
+
+              />
+              <TextInput 
+                style={styles.bigInput} 
+                placeholder="נפח קיבולת פנויה (למשל: 5 מ״ק או 3 משטחים)" 
+                value={capacityVolume} 
+                onChangeText={setCapacityVolume}
+                placeholderTextColor={COLORS.textSecondary}
+              />
               <TextInput 
                 style={styles.bigInput} 
                 placeholder="משקל מקסימלי להובלה (ק״ג)" 
@@ -264,6 +315,7 @@ const styles = StyleSheet.create({
   activePill: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
   typePillText: { color: COLORS.textSecondary, fontWeight: '600' },
   activePillText: { color: 'white' },
+  
   bigInput: {
     backgroundColor: COLORS.cardBackground,
     padding: 18,
@@ -288,7 +340,12 @@ const styles = StyleSheet.create({
     borderColor: COLORS.border
   },
   activeVCard: { borderColor: COLORS.primary, backgroundColor: '#F0F7FF' },
-  vLabel: { marginTop: 8, fontSize: 14, fontWeight: '600' },
+  vLabel: 
+  {
+     marginTop: 8, 
+     fontSize: 14,
+      fontWeight: '600'
+      , color: COLORS.textPrimary},
 
   // Footer
   footer: { padding: 25, paddingBottom: 40 },

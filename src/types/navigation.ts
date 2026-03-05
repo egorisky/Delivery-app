@@ -8,18 +8,22 @@ export type RootStackParamList = {
   Splash: undefined;
   Login: undefined;
   ProfileSetup: undefined;
+  EditProfile: undefined;
   MainTabs: undefined;
-  Home: undefined; // Keep for backward compatibility
+  Home: undefined;
   CreateDelivery: undefined;
   DeliveryDetails: { deliveryId: string };
   CreateTrip: undefined;
+  ActiveDelivery: { deliveryId: string };
+  MyDeliveries: undefined;
 };
 
 // Bottom Tab Navigator Parameters
 export type TabParamList = {
   HomeTab: undefined;
-  MyDeliveries: undefined;
-  Messages: undefined;
+  PostTab: undefined;
+  Favorites: undefined;
+  Notifications: undefined;
   Profile: undefined;
 };
 
@@ -29,8 +33,8 @@ export type HomeScreenNavigationProp = CompositeNavigationProp<
   StackNavigationProp<RootStackParamList>
 >;
 
-export type MyDeliveriesNavigationProp = CompositeNavigationProp<
-  BottomTabNavigationProp<TabParamList, 'MyDeliveries'>,
+export type FavoritesNavigationProp = CompositeNavigationProp<
+  BottomTabNavigationProp<TabParamList, 'Favorites'>,
   StackNavigationProp<RootStackParamList>
 >;
 
@@ -38,6 +42,8 @@ export type MessagesNavigationProp = CompositeNavigationProp<
   BottomTabNavigationProp<TabParamList, 'Messages'>,
   StackNavigationProp<RootStackParamList>
 >;
+
+
 
 export type ProfileNavigationProp = CompositeNavigationProp<
   BottomTabNavigationProp<TabParamList, 'Profile'>,

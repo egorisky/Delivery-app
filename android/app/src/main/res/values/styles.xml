@@ -3,6 +3,9 @@
     <style name="AppTheme" parent="Theme.AppCompat.Light.NoActionBar">
         <!-- Customize your theme here. -->
         <item name="android:textColor">#000000</item>
+        <!-- Ensure system draws solid status bar with app background color -->
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:statusBarColor">#1A1A1A</item>
     </style>
     
     <!-- Full Screen Theme - מסך מלא בלי סרגל תחתון -->

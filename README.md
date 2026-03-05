@@ -14,6 +14,13 @@
 
 ---
 
+## 📋 דרישות מוקדמות (Prerequisites)
+לפני הרצת הפרויקט, וודא שמותקנים אצלך:
+* Node.js (LTS)
+* Android SDK & Emulator
+* Java JDK 17
+* **Firebase Android:** העתק את `google-services.json` מ-Firebase Console לתיקייה `android/app/`. הוסף את טביעת האצבע **SHA-1** של בניית ה-debug ב-[Firebase Console → Project Settings → Your apps]. בלי זה Firebase דוחה Auth ו-Firestore (כולל פרסום משלוח).
+
 ## 🧱 ארכיטקטורה כללית
 - **Frontend**: React Native (CLI)
 - **Backend / DB**: Firebase Firestore

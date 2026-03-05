@@ -99,7 +99,7 @@ export default function AccountScreen({ navigation }: Props) {
         <MenuButton 
           icon="account-edit-outline" 
           label="עריכת פרופיל" 
-          onPress={() => navigation.navigate('ProfileSetup')} 
+          onPress={() => navigation.navigate('EditProfile')} 
         />
         <MenuButton 
           icon="credit-card-outline" 
@@ -107,9 +107,14 @@ export default function AccountScreen({ navigation }: Props) {
           onPress={() => Alert.alert('בקרוב', 'ניהול תשלומים יהיה זמין בגרסה הבאה')} 
         />
         <MenuButton 
+          icon="package-variant" 
+          label="המשלוחים שלי" 
+          onPress={() => navigation.navigate('MyDeliveries')} 
+        />
+        <MenuButton 
           icon="history" 
           label="היסטוריית משלוחים" 
-          onPress={() => {}} 
+          onPress={() => Alert.alert('בקרוב', 'היסטוריית משלוחים תהיה זמינה בגרסה הבאה')} 
         />
       </View>
 
