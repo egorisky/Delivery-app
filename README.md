@@ -1,114 +1,166 @@
-# 🚚 DeliveryApp  
-פלטפורמת לוגיסטיקה ומשלוחים מבוססת React Native ו-Firebase.  
-האפליקציה מחברת בין **שולחים** לבין **נהגים/מובילים**, מאפשרת יצירת משלוחים עם מיקום מדויק, הצגה גיאוגרפית על מפה, וניהול תהליך ההובלה.
+# DeliveryApp
+
+פלטפורמת לוגיסטיקה ומשלוחים **Peer-to-Peer** ברמת Production, שנבנתה עם **React Native + Firebase**, עם דגש על:
+
+- **אמינות תפעולית** בתהליכי משלוח בזמן אמת
+- **מערכת אמון ומוניטין** לנהגים ולשולחים
+- **ניהול תקלות בזמן אמת**, כולל מחזור החיים של Rescue Mission
 
 ---
 
-## 🎯 מטרת הפרויקט
-לבנות תשתית scalable לאפליקציית משלוחים בסגנון *marketplace*:
-- שולחים מפרסמים משלוח
-- נהגים רואים משלוחים רלוונטיים על מפה
-- בהמשך: התאמה חכמה, סטטוסים ומעקב
+## סקירת הפרויקט
 
-הפוקוס הנוכחי הוא **MVP יציב, מדויק גיאוגרפית, ונקי תשתיתית**.
+**DeliveryApp** מחברת בין שולחים לנהגים בשוק משלוחים חי, שבו משלוחים נוצרים, מותאמים, מנוטרים, מוקצים מחדש בעת צורך ומושלמים תחת בקרות אימות.
 
----
+המערכת בנויה סביב:
 
-## 📋 דרישות מוקדמות (Prerequisites)
-לפני הרצת הפרויקט, וודא שמותקנים אצלך:
-* Node.js (LTS)
-* Android SDK & Emulator
-* Java JDK 17
-* **Firebase Android:** העתק את `google-services.json` מ-Firebase Console לתיקייה `android/app/`. הוסף את טביעת האצבע **SHA-1** של בניית ה-debug ב-[Firebase Console → Project Settings → Your apps]. בלי זה Firebase דוחה Auth ו-Firestore (כולל פרסום משלוח).
-
-## 🧱 ארכיטקטורה כללית
-- **Frontend**: React Native (CLI)
-- **Backend / DB**: Firebase Firestore
-- **Auth**: Firebase Authentication (Google Sign-In)
-- **Maps & Geo**:
-  - React Native Maps
-  - Google Places API (Autocomplete + Place Details)
-- **State & Flow**: מבוסס מסכים ו־Firestore (ללא Redux כרגע)
+- מאזיני Firestore בזמן אמת לסנכרון מיידי של ה-UI
+- כתיבות טרנזקציוניות לשמירה על עקביות תחת עדכונים מקבילים
+- התראות Push עם Deep Linking למעברי סטטוס
+- מודל מוניטין שמשקף באופן רציף את תוצאות המשלוחים
 
 ---
 
-## ✅ מה כבר קיים (Current Features)
+## יכולות ליבה
 
-### אימות ומשתמשים
-- Firebase Authentication
-- התחברות עם Google
-- יצירת פרופיל משתמש ב־Firestore
-- הבחנה בין תפקידים: `sender` / `driver`
+### Smart Marketplace
 
-### משלוחים
-- יצירת משלוח חדש
-- שמירת נתוני משלוח מלאים ב־Firestore:
-  - פרטי שולח
-  - תיאור, משקל, מחיר, סוג חבילה
-  - תאריך
-- **בחירת מוצא ויעד באמצעות Google Places**
-  - Autocomplete אמיתי
-  - שמירת `placeId` + `lat/lng` לכל נקודה
+- זרימה דו-כיוונית עבור:
+  - **שולחים**: פרסום משלוחים, בחינת נהגים ואישור הקצאה
+  - **נהגים**: גילוי משימות פתוחות, קבלת עבודה, ניווט והשלמה
+- חשיפת משלוחים מבוססת סטטוס:
+  - הפרדה בין שוק משלוחים פתוח לבין משימות פעילות ששייכות לנהג
 
-### מפה
-- תצוגת מפה לנהגים
-- הצגת נקודות איסוף (`originLatLng`)
-- תשתית מוכנה להוספת קווים, פילטרים ומרחקים
+### מערכת Rescue Mission (**ארכיטקטורת הדגל**)
 
-### ניווט
-- React Navigation (Stack + Tabs)
-- Splash → Login → Profile Setup → Main Tabs
+- במקרה של תקלה אצל נהג באמצע הזרימה:
+  - המשלוח מוחזר אטומית לסטטוס `rescue_pending`
+  - נקודת האיסוף עוברת למיקום ה-GPS הנוכחי של הנהג
+  - פרטי הקשר של המחזיק הנוכחי נשמרים לצורך העברה
+- מנגנוני אמינות:
+  - נעילת קירור של 4 שעות בפרופיל הנהג התקול
+  - עדכוני קנס לביטול/איכות
+- משלוחי חילוץ מוצגים עם סמנטיקה של דחיפות בחוויית הנהג
 
----
+### Trust & Safety
 
-## 🧪 מה בתהליך (In Progress)
-- לוגיקת “נהג מתעניין במשלוח”
-- חיבור בין נהג לשולח (interestedDrivers)
-- שיפור מסך Home לפי סוג משתמש
-- ניקוי קוד ושבלונות ישנות
+- תהליך אישור מבוסס תפקידים (השולח מאשר נהג לכל משלוח)
+- השלמת משלוח מוגנת באמצעות **אימות PIN של המקבל**
+- תזכורת ייעודית במשלוח חילוץ מבטיחה שאימות PIN נשאר חובה
 
----
+### מנוע מוניטין
 
-## 🗺️ תכנון לשבוע הקרוב
-> **עדכון שבועי – מתעדכן כל יום ראשון**
+- מונים המבוססים על טרנזקציות Firestore:
+  - `completedDeliveries`
+  - `ratingSum`
+  - `ratingCount`
+  - `averageRating`
+- דירוגים מקושרים לאירועי סיום משלוח ומוגנים מפני תנאי מרוץ
 
-- [✅] מיקום אמיתי של יצירת משלוח.
-- [ ] מיקום אמיתי של יצירת פרסום לשליח
-- [ ] הצגת מרחק ו־ETA למשלוח
-- [ ] הוספת Map preview למסך פרטי משלוח
+### התראות בזמן אמת
 
+- אינטגרציית FCM מלאה עבור:
+  - אישור נהג
+  - השלמת משלוח
+  - החזרת משלוח לחילוץ / עדכוני הקשר חילוץ
+- Deep Links מתוך התראות מנתבים משתמשים ישירות למסכים רלוונטיים
 
 ---
 
-## 🛠 Tech Stack
-- **React Native (CLI)**
-- **Firebase Firestore**
-- **Firebase Authentication**
-- **Google Places API (New)**
-- **React Native Maps**
-- **TypeScript**
+## מחסנית טכנולוגית
+
+- **Frontend**: React Native (TypeScript)
+- **Backend**: Firebase
+  - Firestore
+  - Authentication
+  - Cloud Messaging (FCM)
+  - Cloud Functions (התראות מונעות-אירועים)
+- **ניהול מצב**: מאזיני Firestore `onSnapshot` בזמן אמת
+- **ניווט**: React Navigation (Stack + Tabs) עם ניתוב Deep Link מהתראות Push
+- **מיקום ומפות**:
+  - `react-native-maps`
+  - `react-native-geolocation-service`
+  - אינטגרציה עם Google Places
 
 ---
 
-## ⚙️ התקנה והרצה
-```bash
-git clone https://github.com/egorisky/Delivery-app.git
-cd Delivery-app
-npm install
-npx react-native run-android
+## ארכיטקטורת מערכת
 
-## Release Build
-adb uninstall com.deliveryappworking
-cd android
-.\gradlew assembleRelease
-.\gradlew installRelease
-cd ..
-npx react-native run-android --mode=release
+### מחזור חיי משלוח
 
+```text
+pending -> active -> (optional) rescue_pending -> active -> completed
+```
+
+- `pending`: משלוח פתוח בשוק
+- `active`: משלוח שהוקצה לנהג ספציפי
+- `rescue_pending`: החזרה חירומית לאחר אירוע תקלה (איסוף מבוסס GPS)
+- `completed`: סטטוס סופי לאחר העברה מאומתת
+
+### מודל עקביות
+
+מעברי מצב קריטיים משתמשים ב-**Firestore Transactions** (או עדכונים אטומיים) למניעת חוסר עקביות:
+
+- אישור נהג על ידי שולח
+- השלמת משלוח + עדכון מוני נהג
+- החזרה לחילוץ + קנסות/נעילה בפרופיל
+- שליחת דירוג + עדכון אגרגציות
+
+---
+
+## הוראות הקמה
 
 ### דרישות מוקדמות
+
 - Node.js (LTS)
 - Java JDK 17
-- Android SDK + Emulator
-- חשבון Firebase פעיל
-- קובץ `google-services.json` בתיקייה:
+- Android SDK + אמולטור/מכשיר
+- פרויקט Firebase עם אפליקציית Android מוגדרת
+
+### הגדרת Firebase
+
+1. הורד את `google-services.json` מ-Firebase Console.
+2. מקם אותו בנתיב:
+
+```text
+android/app/google-services.json
+```
+
+3. ודא שתעודות SHA של Debug/Release רשומות ב-Firebase.
+4. הפעל את מוצרי Firebase הנדרשים:
+   - Authentication
+   - Firestore
+   - Cloud Messaging
+
+### התקנה והרצה
+
+```bash
+npm install
+npx react-native run-android
+```
+
+### משתני סביבה (FCM / Push)
+
+הגדר ערכי Runtime נדרשים עבור Push ואינטגרציות API (דוגמאות לשמות):
+
+```env
+FCM_SERVER_KEY=...
+EXPO_PUBLIC_FCM_SERVER_KEY=...
+```
+
+> חשוב: אין לשמור סודות בקוד המקור. השתמש בקבצי env מקומיים ובניהול סודות ב-CI/CD.
+
+### Build (Android Release)
+
+```bash
+cd android
+./gradlew assembleRelease
+./gradlew installRelease
+```
+
+---
+
+## הערות
+
+- תת-המערכת **Rescue Mission** היא היתרון הטכנולוגי המרכזי: היא הופכת כשלים במשלוח לתהליך התאוששות נשלט ובזמן אמת.
+- להקשחת סביבת Production מומלץ לשלוח התראות Push דרך Cloud Functions בצד השרת.
