@@ -52,10 +52,16 @@ interface Delivery {
   createdByPhotoUrl?: string;
 
   // שדות הסטטוס והנהג לניהול ה-Flow של Uber
-  status: 'active' | 'in_progress' | 'picked_up' | 'completed' | 'cancelled';
+  status: 'pending' | 'active' | 'rescue_pending' | 'in_progress' | 'picked_up' | 'completed' | 'cancelled';
   assignedDriverId?: string;
   deliveryCode?: string;
    assignedDriverPhone?: string | null;
+  pickupLocation?: {
+    lat: number;
+    lng: number;
+    address?: string;
+  };
+  isRescue?: boolean;
 
   // הוסף את אלו כדי למנוע את השגיאות ב-MapView
   originCoord?: {
@@ -183,6 +189,7 @@ function HomeScreen({ navigation }: HomeScreenProps): React.JSX.Element {
   const [_user, setUser] = useState<FirebaseAuthTypes.User | null>(auth().currentUser);
   const [userProfile, setUserProfile] = useState<any>(null);
   const [myDeliveries, setMyDeliveries] = useState<Delivery[]>([]);
+  const [myActiveTasks, setMyActiveTasks] = useState<Delivery[]>([]);
 
   const markerShotRefs = useRef<Record<string, ViewShot | null>>({});
   const [markerIconById, setMarkerIconById] = useState<Record<string, string>>({});
@@ -241,6 +248,43 @@ function HomeScreen({ navigation }: HomeScreenProps): React.JSX.Element {
     return () => unsubscribe();
   }, [userProfile?.uid, activeDelivery]);
 
+  useEffect(() => {
+    if (!userProfile?.uid || userProfile?.role !== 'driver') {
+      setMyActiveTasks([]);
+      return;
+    }
+
+    const unsubscribe = firestore()
+      .collection('deliveries')
+      .where('assignedDriverId', '==', userProfile.uid)
+      .where('status', '==', 'active')
+      .onSnapshot(
+        (snapshot) => {
+          const tasks: Delivery[] = snapshot.docs.map((doc) => {
+            const data = doc.data();
+            return {
+              id: doc.id,
+              title: data.title || '',
+              origin: data.origin || '',
+              destination: data.destination || '',
+              price: data.price || 0,
+              date: data.date || '',
+              weight: data.weight || '',
+              packageType: data.packageType || 'אחר',
+              createdBy: data.createdBy || '',
+              status: data.status || 'active',
+              createdByPhone: data.createdByPhone || '',
+              deliveryCode: data.deliveryCode || '',
+            } as Delivery;
+          });
+          setMyActiveTasks(tasks);
+        },
+        () => setMyActiveTasks([]),
+      );
+
+    return () => unsubscribe();
+  }, [userProfile?.uid, userProfile?.role]);
+
   const getDriverStructure = useCallback((p: any) => {
     if (!p || p.role !== 'driver' || !p.driver) return null;
     return p.driver;
@@ -289,7 +333,7 @@ function HomeScreen({ navigation }: HomeScreenProps): React.JSX.Element {
 
     const unsubscribe = firestore()
       .collection('deliveries')
-      .where('status', '==', 'active')
+      .where('status', 'in', ['pending', 'rescue_pending'])
       .onSnapshot(
         snapshot => {
           console.log('🟢 [HomeScreen] קיבלתי נתונים מ-Firebase:', snapshot.size, 'משלוחים');
@@ -309,7 +353,9 @@ return {
   description: data.description || '',
   createdBy: data.createdBy || '',
   createdByName: data.createdByName || '',
-  status: data.status || 'active',
+  status: data.status || 'pending',
+  pickupLocation: data.pickupLocation ?? undefined,
+  isRescue: Boolean(data.isRescue),
   createdAt: data.createdAt,
 
   originLatLng: data.originLatLng ?? undefined,
@@ -882,17 +928,48 @@ useEffect(() => {
           
           {/* --- ממשק מוביל (Driver) --- */}
           {userProfile?.role === 'driver' && (
-            <ScrollView
-              horizontal
-              style={[styles.filtersContainer]}
-              showsHorizontalScrollIndicator={false}
-              refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
-            >
-              {filteredDrivers.length > 0 ? (
-                filteredDrivers.map(d => (
+            <View style={styles.driverSectionWrap}>
+              <Text style={styles.sectionTitle}>המשימות הפעילות שלי</Text>
+              <ScrollView
+                horizontal
+                style={styles.filtersContainer}
+                showsHorizontalScrollIndicator={false}
+              >
+                {myActiveTasks.length > 0 ? (
+                  myActiveTasks.map((task) => (
+                    <TouchableOpacity
+                      key={task.id}
+                      style={styles.activeTaskCard}
+                      onPress={() => navigation.navigate('ActiveDelivery', { deliveryId: task.id })}
+                    >
+                      <Text style={styles.activeTaskTitle} numberOfLines={1}>
+                        {task.title || 'משימה פעילה'}
+                      </Text>
+                      <Text style={styles.activeTaskRoute} numberOfLines={1}>
+                        {task.origin} ← {task.destination}
+                      </Text>
+                      <Text style={styles.activeTaskPrice}>₪{task.price}</Text>
+                    </TouchableOpacity>
+                  ))
+                ) : (
+                  <View style={styles.emptyContainer}>
+                    <Text style={styles.emptyText}>אין לך משימות פעילות כרגע</Text>
+                  </View>
+                )}
+              </ScrollView>
+
+              <Text style={styles.sectionTitle}>משלוחים זמינים</Text>
+              <ScrollView
+                horizontal
+                style={[styles.filtersContainer]}
+                showsHorizontalScrollIndicator={false}
+                refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+              >
+                {filteredDrivers.length > 0 ? (
+                  filteredDrivers.map(d => (
 <TouchableOpacity
   key={d.id}
-  style={styles.rideCard}
+  style={[styles.rideCard, d.status === 'rescue_pending' && styles.rideCardRescue]}
   activeOpacity={0.9}
   onPress={() => {
     handleDeliveryPress(d.id);
@@ -909,10 +986,27 @@ useEffect(() => {
   </View>
 
   <View style={styles.rideBody}>
+    {d.status === 'rescue_pending' && (
+      <View style={styles.rescueBadge}>
+        <Text style={styles.rescueBadgeText}>RESCUE MISSION ⚠️</Text>
+      </View>
+    )}
     <Text style={styles.rideTitle} numberOfLines={1}>{d.title}</Text>
     <Text style={styles.rideSubtitle} numberOfLines={1}>
       {d.packageType}
     </Text>
+    {d.status === 'rescue_pending' && userLocation && d.pickupLocation?.lat && d.pickupLocation?.lng && (
+      <Text style={styles.rescueDistanceText}>
+        מרחק לנקודת חילוץ:{' '}
+        {getHaversineKm(
+          userLocation.latitude,
+          userLocation.longitude,
+          d.pickupLocation.lat,
+          d.pickupLocation.lng,
+        ).toFixed(1)}
+        {' '}ק"מ
+      </Text>
+    )}
 
     <View style={styles.rideFooterRow}>
       <Text style={styles.rideMetaLeft} numberOfLines={1}>
@@ -926,17 +1020,18 @@ useEffect(() => {
 </TouchableOpacity>
 
 
-                ))
-              ) : (
-                <View style={styles.emptyContainer}>
-                  <Text style={styles.emptyText}>
-                    {deliveries.length === 0
-                      ? '🎉 אין משלוחים עדיין. היה הראשון לפרסם!'
-                      : 'לא נמצאו משלוחים מתאימים'}
-                  </Text>
-                </View>
-              )}
-            </ScrollView>
+                  ))
+                ) : (
+                  <View style={styles.emptyContainer}>
+                    <Text style={styles.emptyText}>
+                      {deliveries.length === 0
+                        ? '🎉 אין משלוחים זמינים כרגע'
+                        : 'לא נמצאו משלוחים מתאימים'}
+                    </Text>
+                  </View>
+                )}
+              </ScrollView>
+            </View>
           )}
 
           {/* --- ממשק משלח (Sender) --- */}
@@ -1000,7 +1095,7 @@ useEffect(() => {
                   ))
                 ) : (
                   <View style={styles.emptyContainer}>
-                    <Text style={styles.emptyText}>אין כרגע נסיעות פעילות</Text>
+                    <Text style={styles.emptyText}>אין  נסיעות פעילות</Text>
                   </View>
                 )}
               </ScrollView>
@@ -1765,6 +1860,11 @@ rideCard: {
   elevation: SHADOW.elevation.md,
   marginRight: SPACING.md,
 },
+rideCardRescue: {
+  borderWidth: 2,
+  borderColor: '#D9534F',
+  backgroundColor: '#FFF5F5',
+},
 
 
 rideImageWrap: {
@@ -1801,6 +1901,57 @@ rideSubtitle: {
       textAlign: 'right',
 
 },
+rescueBadge: {
+  alignSelf: 'flex-start',
+  backgroundColor: '#D9534F',
+  paddingHorizontal: 8,
+  paddingVertical: 4,
+  borderRadius: 8,
+  marginBottom: 6,
+},
+rescueBadgeText: {
+  color: '#fff',
+  fontSize: 10,
+  fontWeight: '800',
+},
+rescueDistanceText: {
+  fontSize: 12,
+  color: '#B04545',
+  fontWeight: '700',
+  textAlign: 'right',
+  marginTop: 4,
+},
+  driverSectionWrap: {
+    flex: 1,
+  },
+  activeTaskCard: {
+    width: 180,
+    borderRadius: 14,
+    backgroundColor: '#EAF8EF',
+    borderWidth: 1,
+    borderColor: '#B7E6C6',
+    padding: SPACING.md,
+    marginRight: SPACING.md,
+  },
+  activeTaskTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#1E7A3E',
+    textAlign: 'right',
+  },
+  activeTaskRoute: {
+    marginTop: 4,
+    fontSize: 12,
+    color: COLORS.textSecondary,
+    textAlign: 'right',
+  },
+  activeTaskPrice: {
+    marginTop: 8,
+    fontSize: 14,
+    fontWeight: '800',
+    color: COLORS.textPrimary,
+    textAlign: 'left',
+  },
 
 rideFooterRow: {
   marginTop: SPACING.sm,

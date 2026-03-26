@@ -97,6 +97,15 @@ cd Delivery-app
 npm install
 npx react-native run-android
 
+## Release Build
+adb uninstall com.deliveryappworking
+cd android
+.\gradlew assembleRelease
+.\gradlew installRelease
+cd ..
+npx react-native run-android --mode=release
+
+
 ### דרישות מוקדמות
 - Node.js (LTS)
 - Java JDK 17

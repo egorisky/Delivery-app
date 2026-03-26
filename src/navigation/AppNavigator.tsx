@@ -1,12 +1,10 @@
 // src/navigation/AppNavigator.tsx
 import React from 'react';
-import { NavigationContainer } from '@react-navigation/native';
 import { createStackNavigator } from '@react-navigation/stack';
-import { StatusBar, View, StyleSheet, Platform } from 'react-native';
-import { COLORS } from '../constants/Colors';
+import { RootStackParamList } from '../types/navigation';
+import { FirebaseAuthTypes } from '@react-native-firebase/auth';
 
 // Screens
-import SplashScreen from '../screens/SplashScreen';
 import LoginScreen from '../screens/LoginScreen';
 import ProfileSetupScreen from '../screens/ProfileSetupScreen';
 import EditProfileScreen from '../screens/EditProfileScreen';
@@ -18,42 +16,32 @@ import TabNavigator from './TabNavigator';
 import ActiveDeliveryScreen from '../screens/ActiveDeliveryScreen';
 import MyDeliveriesScreen from '../screens/MyDeliveriesScreen';
 
-export type RootStackParamList = {
-  Splash: undefined;
-  Login: undefined;
-  ProfileSetup: undefined;
-  EditProfile: undefined;
-  MainTabs: undefined;
-  Account: undefined;
-  ActiveDelivery: undefined;
-  CreateDelivery: undefined;
-  DeliveryDetails: { deliveryId: string };
-  CreateTrip: undefined;
-  MyDeliveries: undefined;
-};
+import UserProfileScreen from '../screens/UserProfileScreen';
 
 const Stack = createStackNavigator<RootStackParamList>();
 
-function AppNavigator(): React.JSX.Element {
-  return (
-    <View style={styles.root}>
-      <StatusBar
-        barStyle="light-content"
-        backgroundColor={COLORS.background}
-        translucent={false}
-        hidden={false}
-      />
+type AppNavigatorProps = {
+  user: FirebaseAuthTypes.User | null;
+  isProfileComplete: boolean;
+};
 
-      <NavigationContainer>
-        <Stack.Navigator initialRouteName="Splash" screenOptions={{ headerShown: false }}>
-          <Stack.Screen name="Splash" component={SplashScreen} />
+const AppNavigator = ({ user, isProfileComplete }: AppNavigatorProps): React.JSX.Element => {
+  return (
+    <Stack.Navigator id={undefined} screenOptions={{ headerShown: false }}>
+      {!user ? (
+        <>
           <Stack.Screen name="Login" component={LoginScreen} />
+        </>
+      ) : !isProfileComplete ? (
+        <>
           <Stack.Screen name="ProfileSetup" component={ProfileSetupScreen} />
-          <Stack.Screen name="EditProfile" component={EditProfileScreen} />
+        </>
+      ) : (
+        <>
           <Stack.Screen name="MainTabs" component={TabNavigator} />
           <Stack.Screen name="Account" component={AccountScreen} />
           <Stack.Screen name="ActiveDelivery" component={ActiveDeliveryScreen} />
-
+          <Stack.Screen name="UserProfile" component={UserProfileScreen} />
           <Stack.Screen
             name="CreateDelivery"
             component={CreateDeliveryScreen}
@@ -66,17 +54,11 @@ function AppNavigator(): React.JSX.Element {
             component={CreateTripScreen}
             options={{ presentation: 'modal' }}
           />
-        </Stack.Navigator>
-      </NavigationContainer>
-    </View>
+          <Stack.Screen name="EditProfile" component={EditProfileScreen} />
+        </>
+      )}
+    </Stack.Navigator>
   );
-}
+};
 
 export default AppNavigator;
-
-const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: COLORS.background,
-  },
-});

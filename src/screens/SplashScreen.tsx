@@ -1,27 +1,8 @@
 // src/screens/SplashScreen.tsx
-import React, { useEffect } from 'react';
+import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
-import { StackNavigationProp } from '@react-navigation/stack';
 import { COLORS } from '../constants/Colors';
-
-type RootStackParamList = {
-  Splash: undefined;
-  Login: undefined;
-};
-
-type SplashScreenProps = {
-  navigation: StackNavigationProp<RootStackParamList, 'Splash'>;
-};
-
-function SplashScreen({ navigation }: SplashScreenProps): React.JSX.Element {
-  
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      navigation.navigate('Login');
-    }, 1500);
-    
-    return () => clearTimeout(timer);
-  }, [navigation]);
+function SplashScreen(): React.JSX.Element {
 
   return (
     <View style={styles.container}>

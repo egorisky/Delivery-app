@@ -25,6 +25,7 @@ import firestore from '@react-native-firebase/firestore';
 import auth from '@react-native-firebase/auth';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+import { sendPushNotification } from '../services/sendPushNotification';
 
 const FAVORITE_DELIVERY_IDS_KEY = 'favoriteDeliveryIds';
 
@@ -44,40 +45,36 @@ function DeliveryDetailsScreen({ navigation, route }: DeliveryDetailsScreenProps
   const [pendingInterestId, setPendingInterestId] = useState<string | null>(null);
   const [isLiked, setIsLiked] = useState(false);
 
-  // Rating modal (sender rates driver after completed delivery)
+  // Rating modal (two-way: sender rates driver, driver rates sender)
   const [showRatingModal, setShowRatingModal] = useState(false);
   const [ratingScore, setRatingScore] = useState(0);
   const [ratingComment, setRatingComment] = useState('');
   const [ratingLoading, setRatingLoading] = useState(false);
-  const [alreadyRatedForDelivery, setAlreadyRatedForDelivery] = useState(false);
+  /** When showing modal: whose profile to update and which delivery flag to set */
+  const [ratingTarget, setRatingTarget] = useState<{ userId: string; role: 'driver' | 'sender' } | null>(null);
+  /** So we don't re-show the rating modal after user skipped (no flag is set on delivery) */
+  const [ratingModalAlreadyShown, setRatingModalAlreadyShown] = useState(false);
 
   useEffect(() => {
-    const fetchDelivery = async () => {
-      try {
-        const doc = await firestore()
-          .collection('deliveries')
-          .doc(deliveryId)
-          .get();
-
-        if (!doc.exists) {
-          Alert.alert('שגיאה', 'המשלוח לא נמצא');
+    const unsubscribe = firestore()
+      .collection('deliveries')
+      .doc(deliveryId)
+      .onSnapshot(
+        (doc) => {
+          if (!doc.exists) {
+            Alert.alert('שגיאה', 'המשלוח לא נמצא');
+            navigation.goBack();
+            return;
+          }
+          setDelivery({ id: doc.id, ...doc.data() });
+        },
+        (_err) => {
+          Alert.alert('שגיאה', 'נכשל לטעון משלוח');
           navigation.goBack();
-          return;
         }
-
-        setDelivery({
-          id: doc.id,
-          ...doc.data(),
-        });
-      } catch (e) {
-        Alert.alert('שגיאה', 'נכשל לטעון משלוח');
-        navigation.goBack();
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchDelivery();
+      );
+    setLoading(false);
+    return () => unsubscribe();
   }, [deliveryId, navigation]);
 
   /** Load liked state from AsyncStorage */
@@ -171,64 +168,66 @@ function DeliveryDetailsScreen({ navigation, route }: DeliveryDetailsScreenProps
     return () => unsubscribe();
   }, [deliveryId]);
 
-  /** When delivery is completed and user is sender, check if they already rated; if not, show rating modal */
+  /** Reset "already shown" when navigating to a different delivery */
+  useEffect(() => {
+    setRatingModalAlreadyShown(false);
+  }, [deliveryId]);
+
+  /** When delivery is completed: if current user is sender and has not rated driver, or is driver and has not rated sender, show rating modal once */
   useEffect(() => {
     const uid = auth().currentUser?.uid;
-    if (!delivery || !uid || alreadyRatedForDelivery) return;
-    if (delivery.status !== 'completed' || delivery.createdBy !== uid || !delivery.assignedDriverId) return;
+    if (!delivery || !uid || showRatingModal || ratingModalAlreadyShown) return;
+    if (delivery.status !== 'completed') return;
 
-    const checkAndShowRating = async () => {
-      try {
-        const snap = await firestore()
-          .collection('ratings')
-          .where('deliveryId', '==', deliveryId)
-          .get();
-        const alreadyRated = snap.docs.some((d) => d.data().senderId === uid);
-        if (!alreadyRated) setShowRatingModal(true);
-      } catch (e) {
-        console.error('Error checking rating:', e);
-      }
-    };
-    checkAndShowRating();
-  }, [delivery, deliveryId, alreadyRatedForDelivery]);
+    const isSender = delivery.createdBy === uid;
+    const isDriver = delivery.assignedDriverId === uid;
+
+    if (isSender && !delivery.senderRatedDriver && delivery.assignedDriverId) {
+      setRatingTarget({ userId: delivery.assignedDriverId, role: 'driver' });
+      setShowRatingModal(true);
+      setRatingModalAlreadyShown(true);
+      return;
+    }
+    if (isDriver && !delivery.driverRatedSender && delivery.createdBy) {
+      setRatingTarget({ userId: delivery.createdBy, role: 'sender' });
+      setShowRatingModal(true);
+      setRatingModalAlreadyShown(true);
+    }
+  }, [delivery, deliveryId, showRatingModal, ratingModalAlreadyShown]);
 
   const submitRating = async () => {
-    if (!ratingScore || ratingScore < 1 || ratingScore > 5 || !delivery?.assignedDriverId) {
+    if (!ratingScore || ratingScore < 1 || ratingScore > 5) {
       Alert.alert('נדרש', 'אנא בחר דירוג (1-5 כוכבים)');
       return;
     }
     const uid = auth().currentUser?.uid;
-    if (!uid) return;
+    if (!uid || !ratingTarget || !delivery?.id) return;
 
     setRatingLoading(true);
     try {
-      const driverId = delivery.assignedDriverId;
+      const profileRef = firestore().collection('profiles').doc(ratingTarget.userId);
+      const deliveryRef = firestore().collection('deliveries').doc(deliveryId);
+      const update: Record<string, unknown> =
+        ratingTarget.role === 'driver'
+          ? { senderRatedDriver: true }
+          : { driverRatedSender: true };
 
-      await firestore().collection('ratings').add({
-        deliveryId,
-        senderId: uid,
-        driverId,
-        score: ratingScore,
-        comment: ratingComment.trim() || null,
-        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+      await firestore().runTransaction(async (tx) => {
+        const profileSnap = await tx.get(profileRef);
+        const profileData = profileSnap.exists ? (profileSnap.data() as any) : {};
+        const currentSum = Number(profileData?.ratingSum ?? 0);
+        const currentCount = Number(profileData?.ratingCount ?? 0);
+        const newAverage = (currentSum + ratingScore) / (currentCount + 1);
+
+        tx.update(profileRef, {
+          ratingSum: firebase.firestore.FieldValue.increment(ratingScore),
+          ratingCount: firebase.firestore.FieldValue.increment(1),
+          averageRating: newAverage,
+        });
+        tx.update(deliveryRef, update);
       });
 
-      const driverSnap = await firestore().collection('profiles').doc(driverId).get();
-      const driverData: any = driverSnap.exists ? driverSnap.data() : {};
-      const currentAverage = Number(driverData.ratingAverage) || 0;
-      const totalRatings = Number(driverData.totalRatings) || 0;
-      const newTotal = totalRatings + 1;
-      const newAverage = (currentAverage * totalRatings + ratingScore) / newTotal;
-
-      await firestore().collection('profiles').doc(driverId).set(
-        {
-          ratingAverage: Math.round(newAverage * 10) / 10,
-          totalRatings: newTotal,
-        },
-        { merge: true }
-      );
-
-      setAlreadyRatedForDelivery(true);
+      setRatingTarget(null);
       setShowRatingModal(false);
       setRatingScore(0);
       setRatingComment('');
@@ -285,22 +284,58 @@ function DeliveryDetailsScreen({ navigation, route }: DeliveryDetailsScreenProps
     try {
       setLoading(true);
 
-      const ref = await firestore().collection('notifications').add({
+      const senderId = delivery.createdBy;
+      const driverId = currentUser.uid;
+      
+      // וודא ששני ה-IDs קיימים
+      if (!senderId || !driverId) {
+        Alert.alert('שגיאה', `נתונים חסרים: senderId=${senderId}, driverId=${driverId}`);
+        setLoading(false);
+        return;
+      }
+
+      const payload = {
         type: 'INTEREST_REQUEST',
         deliveryId: deliveryId,
-        deliveryTitle: delivery.title,
-        senderId: delivery.createdBy,
-        driverId: currentUser.uid,
+        deliveryTitle: delivery.title || '',
+        senderId: senderId,
+        driverId: driverId,
         driverName: currentUser.displayName || 'נהג',
         status: 'pending',
-        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
-      });
+        // Avoid static FieldValue API mismatch on some RNFirebase builds.
+        createdAt: new Date(),
+      };
 
-      setPendingInterestId(ref.id);
-      Alert.alert('הבקשה נשלחה!', 'הודעה נשלחה לבעל המשלוח. תוכל לעקוב אחר הסטטוס בטאב הפעילות.');
-    } catch (error) {
-      console.error('Error sending interest:', error);
-      Alert.alert('שגיאה', 'לא הצלחנו לשלוח את הבקשה. נסה שוב מאוחר יותר.');
+      console.log('Sending payload:', payload);
+      await firestore().collection('notifications').add(payload);
+
+      if (delivery.isRescue) {
+        try {
+          const myProfile = await firestore().collection('profiles').doc(driverId).get();
+          const myToken = myProfile.exists ? myProfile.data()?.fcmToken : undefined;
+          if (!myToken) {
+            console.warn('[PUSH] New driver has no fcmToken for rescue confirmation:', driverId);
+          } else {
+            await sendPushNotification(
+              String(myToken),
+              'Rescue Mission confirmed',
+              'Please coordinate the hand-off via phone with the stuck driver.',
+              {
+                type: 'RESCUE_INTEREST_CONFIRMED',
+                deliveryId: String(deliveryId),
+              },
+            );
+          }
+        } catch (pushErr) {
+          console.warn('[PUSH] Failed sending rescue-interest confirmation:', pushErr);
+        }
+      }
+
+      Alert.alert('הצלחה!', 'הבקשה נשלחה בהצלחה.');
+    } catch (error: any) {
+      console.error('CRITICAL FIREBASE ERROR:', error);
+      // זה יציג לך את הקוד של גוגל (כמו PERMISSION_DENIED)
+      Alert.alert('FIREBASE_ERROR', error.code || error.message || 'Unknown Error');
     } finally {
       setLoading(false);
     }
@@ -464,6 +499,23 @@ function DeliveryDetailsScreen({ navigation, route }: DeliveryDetailsScreenProps
             </View>
           ) : null}
 
+          {delivery.isRescue === true && (
+            <View style={styles.rescueInfoCard}>
+              <Text style={styles.rescueInfoTitle}>
+                שים לב: זו משימת חילוץ. יש לאסוף את החבילה מהנהג הקודם.
+              </Text>
+              {!!delivery.originalDriverPhone && (
+                <TouchableOpacity
+                  style={styles.rescueCallBtn}
+                  onPress={() => Linking.openURL(`tel:${delivery.originalDriverPhone}`)}
+                >
+                  <Icon name="phone" size={18} color="#fff" />
+                  <Text style={styles.rescueCallBtnText}>התקשר למחזיק הנוכחי</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          )}
+
           {/* Verification code & share (sender side, active deliveries only) */}
           {delivery.createdBy === auth().currentUser?.uid &&
             delivery.status !== 'completed' &&
@@ -522,6 +574,23 @@ function DeliveryDetailsScreen({ navigation, route }: DeliveryDetailsScreenProps
             </View>
           )}
 
+          {/* Sender explicit rating CTA for completed deliveries */}
+          {delivery.createdBy === auth().currentUser?.uid &&
+            delivery.status === 'completed' &&
+            !delivery.senderRatedDriver &&
+            delivery.assignedDriverId && (
+              <TouchableOpacity
+                style={styles.rateDriverButton}
+                onPress={() => {
+                  setRatingTarget({ userId: delivery.assignedDriverId, role: 'driver' });
+                  setShowRatingModal(true);
+                }}
+              >
+                <Icon name="star-circle" size={20} color="#fff" />
+                <Text style={styles.rateDriverButtonText}>דרג נהג</Text>
+              </TouchableOpacity>
+            )}
+
           <View style={styles.bottomSpacer} />
         </View>
       </ScrollView>
@@ -569,12 +638,18 @@ function DeliveryDetailsScreen({ navigation, route }: DeliveryDetailsScreenProps
         </View>
       )}
 
-      {/* Rating modal (sender rates driver after completed delivery) */}
+      {/* Rating modal (two-way: sender rates driver, driver rates sender) */}
       <Modal visible={showRatingModal} transparent animationType="fade">
         <View style={styles.ratingModalOverlay}>
           <View style={styles.ratingModalContent}>
-            <Text style={styles.ratingModalTitle}>דרג את הנהג</Text>
-            <Text style={styles.ratingModalHint}>איך הייתה החוויה עם הנהג במשלוח זה?</Text>
+            <Text style={styles.ratingModalTitle}>
+              {ratingTarget?.role === 'driver' ? 'דרג את הנהג' : 'דרג את השולח'}
+            </Text>
+            <Text style={styles.ratingModalHint}>
+              {ratingTarget?.role === 'driver'
+                ? 'איך הייתה החוויה עם הנהג במשלוח זה?'
+                : 'איך הייתה החוויה עם השולח במשלוח זה?'}
+            </Text>
             <View style={styles.starsRow}>
               {[1, 2, 3, 4, 5].map((s) => (
                 <TouchableOpacity
@@ -616,6 +691,7 @@ function DeliveryDetailsScreen({ navigation, route }: DeliveryDetailsScreenProps
             <TouchableOpacity
               style={styles.ratingSkipBtn}
               onPress={() => {
+                setRatingTarget(null);
                 setShowRatingModal(false);
                 setRatingScore(0);
                 setRatingComment('');
@@ -848,6 +924,32 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     textAlign: 'right',
   },
+  rescueInfoCard: {
+    backgroundColor: '#FFF4E5',
+    borderWidth: 1,
+    borderColor: '#F0B35A',
+    borderRadius: RADIUS.lg,
+    padding: SPACING.lg,
+    marginBottom: SPACING.xl,
+  },
+  rescueInfoTitle: {
+    color: '#8A4B00',
+    fontWeight: '800',
+    fontSize: 14,
+    textAlign: 'right',
+    lineHeight: 22,
+  },
+  rescueCallBtn: {
+    marginTop: SPACING.md,
+    backgroundColor: '#D9534F',
+    borderRadius: RADIUS.md,
+    paddingVertical: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row-reverse',
+    gap: 8,
+  },
+  rescueCallBtnText: { color: '#fff', fontWeight: '800', fontSize: 14 },
   contactCard: {
     backgroundColor: COLORS.cardBackground,
     borderRadius: RADIUS.xl,
@@ -908,6 +1010,21 @@ const styles = StyleSheet.create({
     color: '#fff',
     fontSize: 16,
     fontWeight: '700',
+  },
+  rateDriverButton: {
+    marginTop: SPACING.xl,
+    backgroundColor: '#FFB800',
+    borderRadius: RADIUS.lg,
+    paddingVertical: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row-reverse',
+    gap: 8,
+  },
+  rateDriverButtonText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '800',
   },
   verificationCard: {
     backgroundColor: COLORS.cardBackground,

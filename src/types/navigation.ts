@@ -10,11 +10,13 @@ export type RootStackParamList = {
   ProfileSetup: undefined;
   EditProfile: undefined;
   MainTabs: undefined;
+  Account: undefined;
   Home: undefined;
   CreateDelivery: undefined;
   DeliveryDetails: { deliveryId: string };
   CreateTrip: undefined;
   ActiveDelivery: { deliveryId: string };
+  UserProfile: { userId: string; deliveryId: string };
   MyDeliveries: undefined;
 };
 

@@ -49,6 +49,11 @@ export default function AccountScreen({ navigation }: Props) {
     ]);
   };
 
+  const averageRating =
+    profile?.ratingCount != null && profile.ratingCount > 0
+      ? (profile.ratingSum / profile.ratingCount).toFixed(1)
+      : 'חדש';
+
   if (loading) {
     return (
       <View style={styles.center}>
@@ -78,7 +83,7 @@ export default function AccountScreen({ navigation }: Props) {
         {/* Quick Stats */}
         <View style={styles.statsRow}>
           <View style={styles.statItem}>
-            <Text style={styles.statValue}>4.9 ★</Text>
+            <Text style={styles.statValue}>{averageRating} ★</Text>
             <Text style={styles.statLabel}>דירוג</Text>
           </View>
           <View style={[styles.statItem, styles.statBorder]}>

@@ -1,0 +1,67 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // --- פונקציות עזר ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return request.auth.uid == userId;
+    }
+
+    function hasCompleteProfile() {
+      return exists(/databases/$(database)/documents/profiles/$(request.auth.uid));
+    }
+
+    // --- פרופילים ---
+    match /profiles/{userId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() && isOwner(userId);
+    }
+
+    // --- משלוחים (Deliveries) ---
+    match /deliveries/{deliveryId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && hasCompleteProfile();
+
+      allow update: if isSignedIn() && (
+        isOwner(resource.data.createdBy) ||
+        (resource.data.assignedDriverId != null && isOwner(resource.data.assignedDriverId))
+      );
+
+      allow delete: if isSignedIn() && isOwner(resource.data.createdBy);
+    }
+
+    // --- נסיעות (Trips) ---
+    match /trips/{tripId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && hasCompleteProfile();
+      allow update, delete: if isSignedIn() && isOwner(resource.data.driverId);
+    }
+
+    // --- התראות ובקשות (Notifications) ---
+    match /notifications/{notificationId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && hasCompleteProfile();
+      allow update: if isSignedIn() && (
+        isOwner(request.resource.data.senderId) || isOwner(request.resource.data.driverId)
+      );
+      // שולח יכול למחוק; נהג יכול למחוק (ביטול בקשת עניין)
+      allow delete: if isSignedIn() && (
+        isOwner(resource.data.senderId) || isOwner(resource.data.driverId)
+      );
+    }
+
+    // --- הודעות צ'אט ---
+    match /messages/{messageId} {
+      allow read, create: if isSignedIn();
+    }
+
+    // --- הגנה גורפת ---
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
