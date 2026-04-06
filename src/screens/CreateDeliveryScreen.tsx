@@ -17,13 +17,16 @@ import {
   Animated,
   Dimensions,
   PermissionsAndroid,
+  Keyboard,
 } from 'react-native';
 import { StackNavigationProp } from '@react-navigation/stack';
 import { RootStackParamList } from '../types/navigation';
 import { COLORS } from '../constants/Colors';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
 import DateTimePicker from '@react-native-community/datetimepicker';
 
+import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import firebase from '@react-native-firebase/app';
 import auth, { FirebaseAuthTypes } from '@react-native-firebase/auth';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
@@ -69,6 +72,10 @@ function CreateDeliveryScreen({ navigation }: CreateDeliveryScreenProps): React.
   const [date, setDate] = useState(new Date());
   const [dateString, setDateString] = useState('');
   const [showDatePicker, setShowDatePicker] = useState(false);
+  /** Pickup / handoff time (same HH:mm format as trips; stored as departureTime for coordination) */
+  const [pickupTime, setPickupTime] = useState(new Date());
+  const [pickupTimeString, setPickupTimeString] = useState('');
+  const [showPickupTimePicker, setShowPickupTimePicker] = useState(false);
   const [description, setDescription] = useState('');
   const [images, setImages] = useState<string[]>([]); // URIs של התמונות
 
@@ -156,26 +163,44 @@ function CreateDeliveryScreen({ navigation }: CreateDeliveryScreenProps): React.
     return subscriber;
   }, [onAuthStateChanged]);
 
-  // Origin autocomplete
+  // Origin autocomplete — don’t reopen list after a confirmed Google selection (same text as query)
   useEffect(() => {
     const t = setTimeout(async () => {
+      if (!originQuery || originQuery.trim().length < 2) {
+        setOriginSuggestions([]);
+        setShowOriginSuggestions(false);
+        return;
+      }
+      if (originPlaceId && origin.trim() === originQuery.trim()) {
+        setShowOriginSuggestions(false);
+        return;
+      }
       const list = await fetchPlacePredictions(originQuery);
       setOriginSuggestions(list.slice(0, 6));
       setShowOriginSuggestions(list.length > 0);
     }, 250);
 
     return () => clearTimeout(t);
-  }, [originQuery]);
+  }, [originQuery, originPlaceId, origin]);
 
   useEffect(() => {
     const t = setTimeout(async () => {
+      if (!destinationQuery || destinationQuery.trim().length < 2) {
+        setDestinationSuggestions([]);
+        setShowDestinationSuggestions(false);
+        return;
+      }
+      if (destinationPlaceId && destination.trim() === destinationQuery.trim()) {
+        setShowDestinationSuggestions(false);
+        return;
+      }
       const list = await fetchPlacePredictions(destinationQuery);
       setDestinationSuggestions(list.slice(0, 6));
       setShowDestinationSuggestions(list.length > 0);
     }, 250);
 
     return () => clearTimeout(t);
-  }, [destinationQuery]);
+  }, [destinationQuery, destinationPlaceId, destination]);
 
 
 
@@ -229,12 +254,26 @@ const fetchPlaceDetails = async (placeId: string) => {
     return `${day}/${month}/${year}`;
   };
 
+  const formatTime = (d: Date) => {
+    const hours = d.getHours().toString().padStart(2, '0');
+    const minutes = d.getMinutes().toString().padStart(2, '0');
+    return `${hours}:${minutes}`;
+  };
+
   // 📅 Handle date change
   const onDateChange = (event: any, selectedDate?: Date) => {
     setShowDatePicker(Platform.OS === 'ios'); // iOS keeps picker open
     if (selectedDate) {
       setDate(selectedDate);
       setDateString(formatDate(selectedDate));
+    }
+  };
+
+  const onPickupTimeChange = (event: any, selectedTime?: Date) => {
+    setShowPickupTimePicker(Platform.OS === 'ios');
+    if (selectedTime) {
+      setPickupTime(selectedTime);
+      setPickupTimeString(formatTime(selectedTime));
     }
   };
 
@@ -277,6 +316,7 @@ const fetchPlaceDetails = async (placeId: string) => {
         if (!origin) missingFields.push('נקודת איסוף');
         if (!destination) missingFields.push('יעד');
         if (!dateString) missingFields.push('תאריך');
+        if (!pickupTimeString) missingFields.push('שעת איסוף');
         break;
       case 3:
         if (!price) missingFields.push('מחיר');
@@ -312,7 +352,17 @@ const fetchPlaceDetails = async (placeId: string) => {
     /^05\d{8}$/.test(value.replace(/\s/g, ''));
 
   const handleSubmit = async () => {
-    if (!title || !origin || !destination || !price || !weight || !selectedType || !dateString || !receiverPhone.trim()) {
+    if (
+      !title ||
+      !origin ||
+      !destination ||
+      !price ||
+      !weight ||
+      !selectedType ||
+      !dateString ||
+      !pickupTimeString ||
+      !receiverPhone.trim()
+    ) {
       Alert.alert('שגיאה', 'אנא מלא את כל השדות הנדרשים');
       return;
     }
@@ -396,6 +446,7 @@ const saveDelivery = async (deliveryRef: any, profile: any, imageUrls: string[])
     weight: weight.trim(),
     date: dateString,
     dateObject: date.toISOString(),
+    departureTime: pickupTimeString,
     packageType: selectedType,
     description: description.trim() || '',
     receiverPhone: receiverPhone.trim(),
@@ -440,6 +491,8 @@ const saveDelivery = async (deliveryRef: any, profile: any, imageUrls: string[])
           setReceiverPhone('');
           setDate(new Date());
           setDateString('');
+          setPickupTime(new Date());
+          setPickupTimeString('');
           setDescription('');
           setSelectedType('');
           setImages([]);
@@ -757,6 +810,8 @@ const takePhoto = async () => {
                     key={p.place_id}
                     style={styles.suggestionItem}
                     onPress={async () => {
+                      Keyboard.dismiss();
+                      setShowOriginSuggestions(false);
                       try {
                         const details = await fetchPlaceDetails(p.place_id);
                         setOrigin(details.address);
@@ -815,6 +870,8 @@ const takePhoto = async () => {
                     key={p.place_id}
                     style={styles.suggestionItem}
                     onPress={async () => {
+                      Keyboard.dismiss();
+                      setShowDestinationSuggestions(false);
                       try {
                         const details = await fetchPlaceDetails(p.place_id);
                         setDestination(details.address);
@@ -869,6 +926,34 @@ const takePhoto = async () => {
                 display={Platform.OS === 'ios' ? 'spinner' : 'default'}
                 onChange={onDateChange}
                 minimumDate={new Date()}
+              />
+            )}
+
+            <View style={styles.section}>
+              <Text style={styles.sectionLabel}>🕐 שעת איסוף / מסירה רצויה *</Text>
+              <TouchableOpacity
+                style={[styles.input, styles.dateButton]}
+                onPress={() => setShowPickupTimePicker(true)}
+                disabled={loading}
+              >
+                <Text
+                  style={[
+                    styles.dateButtonText,
+                    !pickupTimeString && styles.dateButtonPlaceholder,
+                  ]}
+                >
+                  {pickupTimeString || 'בחר שעה'}
+                </Text>
+              </TouchableOpacity>
+              <Text style={styles.hint}>💡 מתי צריך שהחבילה תיאסף (לתיאום עם הנהג)</Text>
+            </View>
+
+            {showPickupTimePicker && (
+              <DateTimePicker
+                value={pickupTime}
+                mode="time"
+                display={Platform.OS === 'ios' ? 'spinner' : 'default'}
+                onChange={onPickupTimeChange}
               />
             )}
           </Animated.View>
@@ -952,6 +1037,10 @@ const takePhoto = async () => {
                 <Text style={styles.summaryValue}>{dateString || '—'}</Text>
                 <Text style={styles.summaryLabel}>תאריך:</Text>
               </View>
+              <View style={styles.summaryRow}>
+                <Text style={styles.summaryValue}>{pickupTimeString || '—'}</Text>
+                <Text style={styles.summaryLabel}>שעה:</Text>
+              </View>
               <View style={styles.summaryDivider} />
               <View style={styles.summaryRow}>
                 <Text style={styles.summaryValueBold}>₪{price || '0'}</Text>
@@ -968,24 +1057,25 @@ const takePhoto = async () => {
 
   if (initializing) {
     return (
-      <View style={[styles.container, styles.centerContent]}>
+      <SafeAreaView style={[styles.container, styles.centerContent]} edges={['top', 'bottom', 'left', 'right']}>
         <ActivityIndicator size="large" color={COLORS.primary} />
         <Text style={styles.loadingText}>טוען...</Text>
-      </View>
+      </SafeAreaView>
     );
   }
 
   return (
+    <SafeAreaView style={styles.container} edges={['top', 'bottom', 'left', 'right']}>
     <KeyboardAvoidingView
       style={styles.container}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       <View style={styles.header}>
-        <TouchableOpacity onPress={handleBack} style={styles.backButton} disabled={loading}>
-          <Text style={styles.backButtonText}>{step === 1 ? '✕' : '←'}</Text>
-        </TouchableOpacity>
-        <Text style={styles.headerTitle}>משלוח חדש</Text>
         <View style={styles.placeholder} />
+        <Text style={styles.headerTitle}>משלוח חדש</Text>
+        <TouchableOpacity onPress={handleBack} style={styles.backButton} disabled={loading}>
+          <Icon name="arrow-right" size={24} color={COLORS.textPrimary} />
+        </TouchableOpacity>
       </View>
 
       <View style={styles.progressBarContainer}>
@@ -1030,6 +1120,7 @@ const takePhoto = async () => {
         )}
       </View>
     </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 
@@ -1052,7 +1143,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 20,
-    paddingTop: 50,
+    paddingTop: 14,
     paddingBottom: 15,
     backgroundColor: COLORS.cardBackground,
     borderBottomWidth: 1,
@@ -1066,14 +1157,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
-  backButtonText: {
-    fontSize: 20,
-    color: COLORS.textPrimary,
-  },
   headerTitle: {
+    flex: 1,
     fontSize: 20,
     fontWeight: 'bold',
     color: COLORS.textPrimary,
+    textAlign: 'center',
   },
   placeholder: {
     width: 40,
@@ -1088,6 +1177,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.border,
     borderRadius: 3,
     overflow: 'hidden',
+    flexDirection: 'row-reverse',
   },
   progressBarFill: {
     height: '100%',
@@ -1098,7 +1188,8 @@ const styles = StyleSheet.create({
     marginTop: 8,
     fontSize: 12,
     color: COLORS.textSecondary,
-    textAlign: 'center',
+    textAlign: 'right',
+    width: '100%',
   },
   content: {
     flex: 1,
@@ -1109,22 +1200,33 @@ const styles = StyleSheet.create({
   },
   stepHeader: {
     marginBottom: 30,
+    alignItems: 'flex-end',
+    width: '100%',
   },
   stepNumber: {
     fontSize: 14,
     color: COLORS.primary,
     fontWeight: '600',
     marginBottom: 8,
+    textAlign: 'right',
+    alignSelf: 'stretch',
+    writingDirection: 'rtl',
   },
   stepTitle: {
     fontSize: 28,
     fontWeight: 'bold',
     color: COLORS.textPrimary,
     marginBottom: 8,
+    textAlign: 'right',
+    alignSelf: 'stretch',
+    writingDirection: 'rtl',
   },
   stepSubtitle: {
     fontSize: 16,
     color: COLORS.textSecondary,
+    textAlign: 'right',
+    alignSelf: 'stretch',
+    writingDirection: 'rtl',
   },
   section: {
     marginBottom: 24,
@@ -1291,7 +1393,7 @@ const styles = StyleSheet.create({
   },
   footer: {
     padding: 20,
-    paddingBottom: 30,
+    paddingBottom: 20,
     backgroundColor: COLORS.cardBackground,
     borderTopWidth: 1,
     borderTopColor: COLORS.border,

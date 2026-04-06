@@ -1,0 +1,12 @@
+# Firebase
+.runtimeconfig.json
+firebase-debug.log
+firebase-debug.*.log
+
+# Local env / secrets (never commit keys)
+.env
+.env.*
+*.local
+
+# Build output (optional to ignore if you only deploy from CI)
+# lib/

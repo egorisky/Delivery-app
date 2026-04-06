@@ -22,14 +22,47 @@ import { RootStackParamList } from '../types/navigation';
 import { COLORS, SPACING, RADIUS } from '../constants/Colors';
 import firebase from '@react-native-firebase/app';
 import firestore from '@react-native-firebase/firestore';
+import { httpsCallableNamed } from '../services/cloudCallables';
 import auth from '@react-native-firebase/auth';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { sendPushNotification } from '../services/sendPushNotification';
+import { buildWhatsAppMeUrl } from '../utils/whatsappLink';
 
 const FAVORITE_DELIVERY_IDS_KEY = 'favoriteDeliveryIds';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
+
+const parseDmy = (value?: string): { day: number; month: number; year: number } | null => {
+  if (!value || typeof value !== 'string') return null;
+  const m = value.trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (!m) return null;
+  const day = Number(m[1]);
+  const month = Number(m[2]);
+  const year = Number(m[3]);
+  if (!day || !month || !year) return null;
+  return { day, month, year };
+};
+
+const parseHm = (value?: string): { hour: number; minute: number } | null => {
+  if (!value || typeof value !== 'string') return null;
+  const m = value.trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const hour = Number(m[1]);
+  const minute = Number(m[2]);
+  if (Number.isNaN(hour) || Number.isNaN(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+    return null;
+  }
+  return { hour, minute };
+};
+
+const getScheduledStartMs = (delivery: any): number | null => {
+  if (!delivery) return null;
+  const dmy = parseDmy(delivery.date);
+  const hm = parseHm(delivery.tripDepartureTime || delivery.departureTime);
+  if (!dmy || !hm) return null;
+  return new Date(dmy.year, dmy.month - 1, dmy.day, hm.hour, hm.minute, 0, 0).getTime();
+};
 
 type DeliveryDetailsScreenProps = {
   navigation: StackNavigationProp<RootStackParamList, 'DeliveryDetails'>;
@@ -54,6 +87,12 @@ function DeliveryDetailsScreen({ navigation, route }: DeliveryDetailsScreenProps
   const [ratingTarget, setRatingTarget] = useState<{ userId: string; role: 'driver' | 'sender' } | null>(null);
   /** So we don't re-show the rating modal after user skipped (no flag is set on delivery) */
   const [ratingModalAlreadyShown, setRatingModalAlreadyShown] = useState(false);
+  const [startingNow, setStartingNow] = useState(false);
+  const [deleteListingBusy, setDeleteListingBusy] = useState(false);
+  const [assignedDriverProfile, setAssignedDriverProfile] = useState<{
+    fullNameOrCompany?: string;
+    profileImageUrl?: string;
+  } | null>(null);
 
   useEffect(() => {
     const unsubscribe = firestore()
@@ -195,6 +234,33 @@ function DeliveryDetailsScreen({ navigation, route }: DeliveryDetailsScreenProps
     }
   }, [delivery, deliveryId, showRatingModal, ratingModalAlreadyShown]);
 
+  /** Sender view: live name/photo of assigned driver */
+  useEffect(() => {
+    const uid = auth().currentUser?.uid;
+    if (!delivery?.assignedDriverId || delivery.createdBy !== uid) {
+      setAssignedDriverProfile(null);
+      return;
+    }
+    const unsub = firestore()
+      .collection('profiles')
+      .doc(delivery.assignedDriverId)
+      .onSnapshot(
+        (doc) => {
+          if (!doc.exists) {
+            setAssignedDriverProfile(null);
+            return;
+          }
+          const d = doc.data() as Record<string, unknown>;
+          setAssignedDriverProfile({
+            fullNameOrCompany: d.fullNameOrCompany as string | undefined,
+            profileImageUrl: d.profileImageUrl as string | undefined,
+          });
+        },
+        () => setAssignedDriverProfile(null),
+      );
+    return () => unsub();
+  }, [delivery?.assignedDriverId, delivery?.createdBy]);
+
   const submitRating = async () => {
     if (!ratingScore || ratingScore < 1 || ratingScore > 5) {
       Alert.alert('נדרש', 'אנא בחר דירוג (1-5 כוכבים)');
@@ -205,25 +271,27 @@ function DeliveryDetailsScreen({ navigation, route }: DeliveryDetailsScreenProps
 
     setRatingLoading(true);
     try {
-      const profileRef = firestore().collection('profiles').doc(ratingTarget.userId);
       const deliveryRef = firestore().collection('deliveries').doc(deliveryId);
       const update: Record<string, unknown> =
         ratingTarget.role === 'driver'
-          ? { senderRatedDriver: true }
-          : { driverRatedSender: true };
+          ? {
+              senderRatedDriver: true,
+              senderRatingScore: ratingScore,
+              senderRatingComment: ratingComment.trim() || '',
+              senderRatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+              senderRatedDriverId: ratingTarget.userId,
+            }
+          : {
+              driverRatedSender: true,
+              driverRatingScore: ratingScore,
+              driverRatingComment: ratingComment.trim() || '',
+              driverRatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+              driverRatedSenderId: ratingTarget.userId,
+            };
 
       await firestore().runTransaction(async (tx) => {
-        const profileSnap = await tx.get(profileRef);
-        const profileData = profileSnap.exists ? (profileSnap.data() as any) : {};
-        const currentSum = Number(profileData?.ratingSum ?? 0);
-        const currentCount = Number(profileData?.ratingCount ?? 0);
-        const newAverage = (currentSum + ratingScore) / (currentCount + 1);
-
-        tx.update(profileRef, {
-          ratingSum: firebase.firestore.FieldValue.increment(ratingScore),
-          ratingCount: firebase.firestore.FieldValue.increment(1),
-          averageRating: newAverage,
-        });
+        const deliverySnap = await tx.get(deliveryRef);
+        if (!deliverySnap.exists) throw new Error('המשלוח לא נמצא.');
         tx.update(deliveryRef, update);
       });
 
@@ -261,15 +329,17 @@ function DeliveryDetailsScreen({ navigation, route }: DeliveryDetailsScreenProps
     }
 
     const message = `היי! שלחתי לך משלוח. כדי לאשר את קבלת החבילה מהנהג, הקוד שלך הוא: ${code}`;
-    const url = `whatsapp://send?phone=${phone}&text=${encodeURIComponent(message)}`;
-
-    Linking.canOpenURL(url).then((supported) => {
-      if (supported) {
-        return Linking.openURL(url);
-      }
-      return Linking.openURL(
-        `sms:${phone}?body=${encodeURIComponent(message)}`
+    const url = buildWhatsAppMeUrl(phone, message);
+    if (!url) {
+      Alert.alert(
+        'מספר לא תקין',
+        'מספר הטלפון של המקבל אינו בפורמט בינלאומי תקין. ודא מספר ישראלי (למשל 05XXXXXXXX).',
       );
+      return;
+    }
+
+    Linking.openURL(url).catch(() => {
+      Alert.alert('שגיאה', 'לא ניתן לפתוח את WhatsApp. ודא שהאפליקציה מותקנת.');
     });
   };
 
@@ -373,8 +443,133 @@ function DeliveryDetailsScreen({ navigation, route }: DeliveryDetailsScreenProps
 
   if (!delivery) return null;
 
+  const currentUid = auth().currentUser?.uid;
+  const isDeliveryOwner = delivery.createdBy === currentUid;
+  const isAssignedDriver = delivery.assignedDriverId === currentUid;
+  /** מפרסם המשלוח רואה מוצא/יעד תמיד; אחרים רק אחרי ששויך נהג */
+  const showRouteLocations = isDeliveryOwner || !!delivery.assignedDriverId;
+  const scheduledStartMs = getScheduledStartMs(delivery);
+  /** Approved driver: show bottom coordination bar instead of “interest” (same as in_progress + not started). */
+  const showDriverStartBar =
+    !isDeliveryOwner &&
+    isAssignedDriver &&
+    delivery.status === 'in_progress' &&
+    !delivery.driverStartedAt;
+  const scheduledStartLabel =
+    scheduledStartMs !== null
+      ? new Date(scheduledStartMs).toLocaleString('he-IL', {
+          day: '2-digit',
+          month: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      : null;
+
   const images = Array.isArray(delivery.images) ? delivery.images : [];
   const hasImages = images.length > 0;
+
+  const terminalDeliveryStatus = ['completed', 'cancelled', 'expired', 'picked_up'].includes(
+    delivery.status || '',
+  );
+  const canSenderDeleteListing =
+    isDeliveryOwner &&
+    !terminalDeliveryStatus &&
+    !(delivery.status === 'in_progress' && !!delivery.driverStartedAt);
+
+  const handleMarkStartedNow = async () => {
+    if (!delivery?.id || !isAssignedDriver || startingNow) return;
+    try {
+      setStartingNow(true);
+      const callable = httpsCallableNamed('deliveryMarkDriverStarted');
+      await callable({ deliveryId: String(delivery.id) });
+      Alert.alert('עודכן', 'סימנו שהתחלת את הפעילות. המשך תיאום ידני מול השולח.');
+    } catch (e: any) {
+      const code = String(e?.code ?? '');
+      if (code.includes('failed-precondition')) {
+        Alert.alert('מוקדם מדי', `עדיין לא הגיע זמן היציאה המתוכנן: ${scheduledStartLabel ?? ''}`);
+      } else {
+        Alert.alert('שגיאה', e?.message || 'לא הצלחנו לעדכן התחלה.');
+      }
+    } finally {
+      setStartingNow(false);
+    }
+  };
+
+  const stackNav = (navigation as any).getParent?.() ?? navigation;
+
+  const hasDriverDeparted = !!delivery.driverStartedAt;
+  const assignedDriverDisplayName =
+    assignedDriverProfile?.fullNameOrCompany?.trim() || 'נהג משובץ';
+
+  const openAssignedDriverProfile = () => {
+    if (!delivery.assignedDriverId) return;
+    stackNav.navigate('UserProfile', {
+      userId: delivery.assignedDriverId,
+      deliveryId: delivery.id,
+    });
+  };
+
+  const callAssignedDriver = () => {
+    const raw = delivery.assignedDriverPhone;
+    const phone = typeof raw === 'string' ? raw.replace(/\D/g, '') : '';
+    if (!phone) {
+      Alert.alert('אין מספר', 'מספר הטלפון של הנהג לא זמין. ניתן לפתוח את הפרופיל שלו.');
+      return;
+    }
+    Linking.openURL(`tel:${phone}`);
+  };
+
+  const handleDeleteDeliveryListing = () => {
+    if (!isDeliveryOwner || deleteListingBusy) return;
+    Alert.alert(
+      'מחיקת פרסום',
+      'האם למחוק את פרסום המשלוח? המודעה תוסר לכל המשתמשים. אם כבר אישרת נהג — הוא יקבל התראה.',
+      [
+        { text: 'ביטול', style: 'cancel' },
+        {
+          text: 'מחק',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              setDeleteListingBusy(true);
+              const callable = httpsCallableNamed('deleteDeliveryListing');
+              await callable({ deliveryId: String(delivery.id) });
+              Alert.alert('נמחק', 'פרסום המשלוח הוסר.');
+              navigation.goBack();
+            } catch (e: any) {
+              const code = String(e?.code ?? '');
+              const msg = String(e?.message ?? '');
+              if (code.includes('not-found') || msg.includes('NOT_FOUND')) {
+                Alert.alert(
+                  'שירות מחיקה לא זמין',
+                  'לא נמצאה פונקציית deleteDeliveryListing בשרת. פרוס Cloud Functions (us-central1), למשל: firebase deploy --only functions',
+                );
+              } else if (code.includes('failed-precondition')) {
+                Alert.alert(
+                  'לא ניתן למחוק',
+                  msg || 'אפשר למחוק רק לפני המועד המתוכנן, ולפני תחילת ביצוע המשלוח.',
+                );
+              } else {
+                Alert.alert('שגיאה', msg || 'לא ניתן למחוק את הפרסום.');
+              }
+            } finally {
+              setDeleteListingBusy(false);
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  const showPickupSafetyTips = () => {
+    Alert.alert(
+      'ביטחון לפני האיסוף',
+      '• ודאו שפרטי האיסוף והמיקום מדויקים לפני המפגש.\n' +
+        '• שתפו את קוד המסירה רק עם המקבל הרשמי.\n' +
+        '• במקרה של חשד או אי־נוחות — עצרו והתקשרו לעזרה.',
+      [{ text: 'הבנתי', style: 'default' }],
+    );
+  };
 
   return (
     <View style={styles.container}>
@@ -426,12 +621,113 @@ function DeliveryDetailsScreen({ navigation, route }: DeliveryDetailsScreenProps
 
         {/* Content - padded */}
         <View style={styles.content}>
-          {/* Title + location (only visible after sender has approved a driver) */}
+          {delivery.source === 'trip_interest' && delivery.linkedTripId ? (
+            <View style={styles.tripInterestBanner}>
+              <Text style={styles.tripInterestBannerText}>
+                רשומה זו נוצרה מבקשת עניין בנסיעה של נהג. תאריך ושעות הנסיעה נקבעו בפרסום הנהג; כאן מופיעים
+                פרטי החבילה שמילאת.
+              </Text>
+              <TouchableOpacity
+                onPress={() =>
+                  navigation.navigate('TripDetails', { tripId: String(delivery.linkedTripId) })
+                }
+                activeOpacity={0.85}
+              >
+                <Text style={styles.tripInterestBannerLink}>מעבר לפרטי הנסיעה</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+
+          {/* Sender: assigned driver status — pending vs approved (green) + profile + safety before departure */}
+          {isDeliveryOwner ? (
+            <View
+              style={
+                delivery.assignedDriverId ? styles.senderDriverCardApproved : styles.senderDriverCardPending
+              }
+            >
+              <Text style={styles.senderDriverSectionTitle}>נהג למשלוח</Text>
+              {!delivery.assignedDriverId ? (
+                <View style={styles.senderDriverRow}>
+                  <Icon name="account-clock-outline" size={32} color={COLORS.textSecondary} />
+                  <View style={styles.senderDriverTextCol}>
+                    <Text style={styles.senderDriverPendingTitle}>עדיין לא אישרת נהג</Text>
+                    <Text style={styles.senderDriverPendingHint}>
+                      כשמישהו יבקש לבצע את המשלוח — תוכל לאשר אותו ממסך ההודעות.
+                    </Text>
+                  </View>
+                </View>
+              ) : (
+                <>
+                  <TouchableOpacity
+                    style={styles.senderDriverProfileRow}
+                    onPress={openAssignedDriverProfile}
+                    activeOpacity={0.85}
+                    accessibilityRole="button"
+                    accessibilityLabel="מעבר לפרופיל הנהג"
+                  >
+                    {assignedDriverProfile?.profileImageUrl ? (
+                      <Image
+                        source={{ uri: assignedDriverProfile.profileImageUrl }}
+                        style={styles.senderDriverAvatar}
+                      />
+                    ) : (
+                      <View style={[styles.senderDriverAvatar, styles.senderDriverAvatarPh]}>
+                        <Icon name="account" size={28} color={COLORS.textSecondary} />
+                      </View>
+                    )}
+                    <View style={styles.senderDriverTextCol}>
+                      <Text style={styles.senderDriverName}>{assignedDriverDisplayName}</Text>
+                    </View>
+                    <Icon name="chevron-left" size={22} color={COLORS.primary} />
+                  </TouchableOpacity>
+
+                  <Text style={styles.senderDriverStatus}>
+                    {hasDriverDeparted
+                      ? 'הנהג סימן שיצא לדרך'
+                      : 'ממתין ליציאה לדרך מהנהג'}
+                  </Text>
+
+                  {!hasDriverDeparted && scheduledStartMs !== null ? (
+                    <View style={styles.senderDriverTimeRow}>
+                      <Icon name="clock-outline" size={18} color={COLORS.textSecondary} />
+                      <Text style={styles.senderDriverTimeHint}>
+                        {`זמן מתוכנן: ${scheduledStartLabel ?? ''}`}
+                      </Text>
+                    </View>
+                  ) : null}
+
+                  {!hasDriverDeparted ? (
+                    <TouchableOpacity
+                      style={styles.senderSafetyOutlineBtn}
+                      onPress={showPickupSafetyTips}
+                      activeOpacity={0.85}
+                    >
+                      <Icon name="shield-check-outline" size={20} color={COLORS.primary} />
+                      <Text style={styles.senderSafetyOutlineBtnText}>ביטחון לפני האיסוף</Text>
+                    </TouchableOpacity>
+                  ) : null}
+
+                  {!hasDriverDeparted && !!delivery.assignedDriverPhone ? (
+                    <TouchableOpacity
+                      style={styles.senderCallDriverBtn}
+                      onPress={callAssignedDriver}
+                      activeOpacity={0.9}
+                    >
+                      <Icon name="phone" size={20} color="#fff" />
+                      <Text style={styles.senderCallDriverBtnText}>התקשר לנהג</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </>
+              )}
+            </View>
+          ) : null}
+
+          {/* Title + route: owner always sees addresses; other users only after a driver is assigned */}
           <Text style={styles.title}>{delivery.title}</Text>
-          {delivery.assignedDriverId ? (
+          {showRouteLocations ? (
             <View style={styles.locationRow}>
               <Icon name="map-marker-outline" size={18} color={COLORS.textSecondary} />
-              <Text style={styles.locationText} numberOfLines={1}>
+              <Text style={styles.locationText} numberOfLines={2}>
                 {delivery.origin}
                 <Icon name="arrow-left" size={14} color={COLORS.textSecondary} />
                 {delivery.destination}
@@ -444,11 +740,17 @@ function DeliveryDetailsScreen({ navigation, route }: DeliveryDetailsScreenProps
             </View>
           )}
 
+                    {/* Description */}
+                    {delivery.description ? (
+            <View style={styles.section}>
+              <Text style={styles.descriptionText}>{delivery.description}</Text>
+            </View>
+          ) : null}
+
 
 
           {/* Property details - icon grid */}
           <View style={styles.section}>
-            <Text style={styles.sectionTitle}>פרטי המשלוח</Text>
             <View style={styles.detailsGrid}>
               <View style={styles.detailItem}>
                 <View style={styles.detailIconWrap}>
@@ -468,7 +770,7 @@ function DeliveryDetailsScreen({ navigation, route }: DeliveryDetailsScreenProps
                 </View>
                 <Text style={styles.detailItemText}>{delivery.date}</Text>
               </View>
-              {delivery.assignedDriverId && (
+              {showRouteLocations && (
                 <>
                   <View style={styles.detailItem}>
                     <View style={styles.detailIconWrap}>
@@ -491,13 +793,7 @@ function DeliveryDetailsScreen({ navigation, route }: DeliveryDetailsScreenProps
             </View>
           </View>
 
-          {/* Description */}
-          {delivery.description ? (
-            <View style={styles.section}>
-              <Text style={styles.sectionTitle}>תיאור</Text>
-              <Text style={styles.descriptionText}>{delivery.description}</Text>
-            </View>
-          ) : null}
+
 
           {delivery.isRescue === true && (
             <View style={styles.rescueInfoCard}>
@@ -516,7 +812,22 @@ function DeliveryDetailsScreen({ navigation, route }: DeliveryDetailsScreenProps
             </View>
           )}
 
-          {/* Verification code & share (sender side, active deliveries only) */}
+          {/* Verification code & share (sender side, active deliveries only; trip-interest: only after driver approved → code exists) */}
+          {delivery.createdBy === auth().currentUser?.uid &&
+            delivery.status !== 'completed' &&
+            delivery.source === 'trip_interest' &&
+            !delivery.deliveryCode && (
+              <View style={styles.section}>
+                <View style={styles.verificationPendingCard}>
+                  <Icon name="clock-outline" size={22} color={COLORS.textSecondary} />
+                  <Text style={styles.verificationPendingText}>
+                    קוד האימות למסירה ייווצר רק לאחר שהנהג יאשר את בקשת העניין בנסיעה. עד אז לא ניתן לשלוח את
+                    ה־PIN למקבל ב־WhatsApp.
+                  </Text>
+                </View>
+              </View>
+            )}
+
           {delivery.createdBy === auth().currentUser?.uid &&
             delivery.status !== 'completed' &&
             !!delivery.deliveryCode && (
@@ -591,6 +902,46 @@ function DeliveryDetailsScreen({ navigation, route }: DeliveryDetailsScreenProps
               </TouchableOpacity>
             )}
 
+          {/* Driver explicit rating CTA for completed deliveries */}
+          {delivery.assignedDriverId === auth().currentUser?.uid &&
+            delivery.status === 'completed' &&
+            !delivery.driverRatedSender &&
+            delivery.createdBy && (
+              <TouchableOpacity
+                style={styles.rateDriverButton}
+                onPress={() => {
+                  setRatingTarget({ userId: delivery.createdBy, role: 'sender' });
+                  setShowRatingModal(true);
+                }}
+              >
+                <Icon name="star-circle" size={20} color="#fff" />
+                <Text style={styles.rateDriverButtonText}>דרג שולח</Text>
+              </TouchableOpacity>
+            )}
+
+          {canSenderDeleteListing ? (
+            <View style={styles.deleteListingSection}>
+              <Text style={styles.deleteListingHint}>
+                מחיקת פרסום זמינה רק לפני המועד המתוכנן (נבדק בשרת). אם יש נהג מאושר — יישלח לו עדכון.
+              </Text>
+              <TouchableOpacity
+                style={[styles.deleteListingBtn, deleteListingBusy && styles.deleteListingBtnDisabled]}
+                onPress={handleDeleteDeliveryListing}
+                activeOpacity={0.85}
+                disabled={deleteListingBusy}
+              >
+                {deleteListingBusy ? (
+                  <ActivityIndicator size="small" color={COLORS.error} />
+                ) : (
+                  <>
+                    <Icon name="trash-can-outline" size={22} color={COLORS.error} />
+                    <Text style={styles.deleteListingLabel}>מחק פרסום משלוח</Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            </View>
+          ) : null}
+
           <View style={styles.bottomSpacer} />
         </View>
       </ScrollView>
@@ -613,8 +964,40 @@ function DeliveryDetailsScreen({ navigation, route }: DeliveryDetailsScreenProps
         </TouchableOpacity>
       </View>
 
-      {/* Bottom CTA - Send interest or cancel interest (only for non-owners) */}
-      {delivery.createdBy !== auth().currentUser?.uid && (
+      {/* Approved driver: manual start (replaces interest after sender approves) */}
+      {showDriverStartBar ? (
+        <View style={[styles.bottomBar, styles.bottomBarWithHint]}>
+          <Text style={styles.bottomBarCoordHint}>
+            {scheduledStartMs
+              ? `זמן יציאה מתוכנן: ${scheduledStartLabel ?? ''} — האישור נבדק לפי זמן שרת`
+              : 'אין שעה שמורה במשלוח — אשר כשאתה יוצא בפועל (תאם עם השולח).'}
+          </Text>
+          <TouchableOpacity
+            style={[
+              styles.ctaButton,
+              startingNow && styles.ctaButtonDisabled,
+            ]}
+            onPress={handleMarkStartedNow}
+            activeOpacity={startingNow ? 1 : 0.9}
+            disabled={startingNow}
+          >
+            {startingNow ? (
+              <ActivityIndicator size="small" color="#fff" />
+            ) : (
+              <Text style={styles.ctaButtonText}>
+                יצאתי לדרך
+              </Text>
+            )}
+          </TouchableOpacity>
+        </View>
+      ) : null}
+
+      {/* Interest: only while no driver is assigned yet (after sender approves, assignedDriverId is set) */}
+      {!showDriverStartBar &&
+        !delivery.assignedDriverId &&
+        delivery.createdBy !== auth().currentUser?.uid &&
+        delivery.source !== 'trip_interest' &&
+        delivery.status !== 'trip_interest_pending' && (
         <View style={styles.bottomBar}>
           {pendingInterestId ? (
             <TouchableOpacity
@@ -751,6 +1134,28 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     paddingBottom: 24,
+  },
+  tripInterestBanner: {
+    backgroundColor: COLORS.primary + '18',
+    borderRadius: RADIUS.lg,
+    padding: SPACING.md,
+    marginBottom: SPACING.lg,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+  },
+  tripInterestBannerText: {
+    fontSize: 13,
+    color: COLORS.textPrimary,
+    textAlign: 'right',
+    lineHeight: 20,
+  },
+  tripInterestBannerLink: {
+    marginTop: SPACING.sm,
+    fontSize: 14,
+    fontWeight: '800',
+    color: COLORS.primary,
+    textAlign: 'right',
+    textDecorationLine: 'underline',
   },
   heroWrap: {
     width: SCREEN_WIDTH,
@@ -1026,6 +1431,148 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '800',
   },
+  senderDriverCardPending: {
+    marginBottom: SPACING.lg,
+    backgroundColor: COLORS.background,
+    borderRadius: RADIUS.xl,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: SPACING.lg,
+  },
+  senderDriverCardApproved: {
+    marginBottom: SPACING.lg,
+    backgroundColor: 'rgba(76, 175, 80, 0.12)',
+    borderRadius: RADIUS.xl,
+    borderWidth: 1,
+    borderColor: 'rgba(76, 175, 80, 0.35)',
+    padding: SPACING.lg,
+  },
+  senderDriverSectionTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.textSecondary,
+    textAlign: 'right',
+    marginBottom: SPACING.md,
+  },
+  senderDriverRow: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: SPACING.md,
+  },
+  senderDriverTextCol: {
+    flex: 1,
+    alignItems: 'flex-end',
+  },
+  senderDriverPendingTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: COLORS.textPrimary,
+    textAlign: 'right',
+  },
+  senderDriverPendingHint: {
+    fontSize: 13,
+    color: COLORS.textSecondary,
+    textAlign: 'right',
+    marginTop: 4,
+    lineHeight: 20,
+  },
+  senderDriverProfileRow: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: SPACING.md,
+    paddingVertical: SPACING.xs,
+  },
+  senderDriverAvatar: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: COLORS.cardBackground,
+  },
+  senderDriverAvatarPh: {
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  senderDriverName: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: COLORS.textPrimary,
+    textAlign: 'right',
+  },
+  senderDriverLinkHint: {
+    fontSize: 12,
+    color: COLORS.primary,
+    textAlign: 'right',
+    marginTop: 2,
+  },
+  senderDriverStatus: {
+    fontSize: 13,
+    color: COLORS.textSecondary,
+    textAlign: 'right',
+    marginTop: SPACING.sm,
+  },
+  senderDriverTimeRow: {
+    flexDirection: 'row-reverse',
+    alignItems: 'flex-start',
+    gap: 8,
+    marginTop: SPACING.sm,
+  },
+  senderDriverTimeHint: {
+    flex: 1,
+    fontSize: 12,
+    color: COLORS.textSecondary,
+    textAlign: 'right',
+    lineHeight: 18,
+  },
+  senderSafetyOutlineBtn: {
+    marginTop: SPACING.md,
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: SPACING.sm,
+    paddingHorizontal: SPACING.md,
+    borderRadius: RADIUS.lg,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+    backgroundColor: 'rgba(255,255,255,0.5)',
+  },
+  senderSafetyOutlineBtnText: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  senderCallDriverBtn: {
+    marginTop: SPACING.sm,
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: COLORS.primary,
+    borderRadius: RADIUS.lg,
+    paddingVertical: SPACING.sm,
+  },
+  senderCallDriverBtnText: {
+    color: '#fff',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  verificationPendingCard: {
+    flexDirection: 'row-reverse',
+    alignItems: 'flex-start',
+    gap: SPACING.md,
+    backgroundColor: COLORS.background,
+    borderRadius: RADIUS.xl,
+    padding: SPACING.lg,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  verificationPendingText: {
+    flex: 1,
+    fontSize: 14,
+    color: COLORS.textSecondary,
+    textAlign: 'right',
+    lineHeight: 22,
+  },
   verificationCard: {
     backgroundColor: COLORS.cardBackground,
     borderRadius: RADIUS.xl,
@@ -1077,6 +1624,36 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
   },
+  deleteListingSection: {
+    marginHorizontal: SPACING.xl,
+    marginTop: 8,
+    padding: SPACING.lg,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.cardBackground,
+  },
+  deleteListingHint: {
+    fontSize: 12,
+    color: COLORS.textSecondary,
+    textAlign: 'right',
+    lineHeight: 18,
+    marginBottom: SPACING.md,
+  },
+  deleteListingBtn: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.error,
+    backgroundColor: 'rgba(255,79,79,0.06)',
+  },
+  deleteListingBtnDisabled: { opacity: 0.6 },
+  deleteListingLabel: { fontSize: 16, fontWeight: '700', color: COLORS.error },
+
   bottomSpacer: {
     height: 100,
   },
@@ -1089,6 +1666,18 @@ const styles = StyleSheet.create({
     paddingTop: SPACING.lg,
     paddingBottom: SPACING.xl + 24,
     backgroundColor: COLORS.background,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+  },
+  bottomBarWithHint: {
+    paddingTop: SPACING.md,
+  },
+  bottomBarCoordHint: {
+    fontSize: 13,
+    color: COLORS.textSecondary,
+    textAlign: 'right',
+    marginBottom: SPACING.md,
+    lineHeight: 20,
   },
   ctaButton: {
     backgroundColor: COLORS.primary,
@@ -1097,10 +1686,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  ctaButtonDisabled: {
+    backgroundColor: COLORS.textSecondary,
+    opacity: 0.55,
+  },
   ctaButtonText: {
     color: '#fff',
     fontSize: 18,
     fontWeight: '800',
+  },
+  ctaButtonTextDisabled: {
+    color: 'rgba(255,255,255,0.9)',
   },
   ctaButtonCancel: {
     backgroundColor: 'transparent',

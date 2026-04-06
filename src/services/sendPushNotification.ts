@@ -32,7 +32,7 @@ export async function sendPushNotification(
         to: token,
         priority: 'high',
         notification: { title, body },
-        data,
+        data: { ...data, pushTitle: title, pushBody: body },
       }),
     });
 

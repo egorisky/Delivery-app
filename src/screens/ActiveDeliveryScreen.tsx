@@ -17,6 +17,7 @@ import auth from '@react-native-firebase/auth';
 import { COLORS, SPACING, RADIUS } from '../constants/Colors';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { sendPushNotification } from '../services/sendPushNotification';
+import { getExpectedPinDigits } from '../utils/deliveryCode';
 import Geolocation from 'react-native-geolocation-service';
 
 export default function ActiveDeliveryScreen({ route, navigation }: any) {
@@ -84,12 +85,13 @@ export default function ActiveDeliveryScreen({ route, navigation }: any) {
       Alert.alert('שגיאה', 'רק הנהג המשויך יכול להשלים את המשלוח.');
       return;
     }
-    const expectedPin = String(delivery?.verificationPin ?? delivery?.deliveryCode ?? '').trim();
-    if (!expectedPin) {
-      Alert.alert('שגיאה', 'קוד אימות חסר במשלוח. פנה לשולח.');
+    const expectedDigits = getExpectedPinDigits(delivery ?? {});
+    if (expectedDigits.length !== 4) {
+      Alert.alert('שגיאה', 'קוד אימות חסר או לא תקין במשלוח. פנה לשולח.');
       return;
     }
-    if (String(inputPin).trim() !== expectedPin) {
+    const enteredDigits = String(inputPin).replace(/\D/g, '');
+    if (enteredDigits !== expectedDigits) {
       Alert.alert('שגיאה', 'קוד אימות שגוי. ודא שהוזן קוד בן 4 ספרות מהמקבל.');
       return;
     }

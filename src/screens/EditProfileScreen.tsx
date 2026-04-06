@@ -11,10 +11,13 @@ import {
   Platform,
   Alert,
   StatusBar,
+  Image,
 } from 'react-native';
 import firebase from '@react-native-firebase/app';
 import auth from '@react-native-firebase/auth';
 import firestore from '@react-native-firebase/firestore';
+import storage from '@react-native-firebase/storage';
+import { launchImageLibrary } from 'react-native-image-picker';
 import { StackNavigationProp } from '@react-navigation/stack';
 import { RootStackParamList } from '../types/navigation';
 import { COLORS, SPACING, RADIUS } from '../constants/Colors';
@@ -33,6 +36,8 @@ export default function EditProfileScreen({ navigation }: Props) {
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const [profileImageUrl, setProfileImageUrl] = useState<string | null>(null);
 
   const [fullNameOrCompany, setFullNameOrCompany] = useState('');
   const [phone, setPhone] = useState('');
@@ -56,6 +61,11 @@ export default function EditProfileScreen({ navigation }: Props) {
         if (snap.exists) {
           const data: any = snap.data();
           setFullNameOrCompany(data.fullNameOrCompany ?? '');
+          setProfileImageUrl(
+            typeof data.profileImageUrl === 'string' && data.profileImageUrl.trim()
+              ? data.profileImageUrl.trim()
+              : null,
+          );
           setPhone(data.phone ?? '');
           setIdNumber(data.idNumber ?? '');
           setAccountType(data.accountType ?? 'personal');
@@ -84,14 +94,51 @@ export default function EditProfileScreen({ navigation }: Props) {
   /** Israeli mobile: 05X XXXXXXX = 10 digits (05 + 8 more) */
   const isValidIsraeliPhone = (value: string) => /^05\d{8}$/.test(value.replace(/\s/g, ''));
 
+  const pickProfileImage = async () => {
+    if (!uid || photoUploading) return;
+    try {
+      const result = await launchImageLibrary({
+        mediaType: 'photo',
+        selectionLimit: 1,
+        includeBase64: false,
+      });
+      if (result.didCancel) return;
+      const uri = result.assets?.[0]?.uri;
+      if (!uri) {
+        Alert.alert('שגיאה', 'לא נבחרה תמונה תקינה.');
+        return;
+      }
+      setPhotoUploading(true);
+      const imageRef = storage().ref(`profiles/${uid}/profile_image.jpg`);
+      await imageRef.putFile(uri);
+      const url = await imageRef.getDownloadURL();
+      await firestore()
+        .collection('profiles')
+        .doc(uid)
+        .set(
+          {
+            profileImageUrl: url,
+            updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true },
+        );
+      setProfileImageUrl(url);
+    } catch (e) {
+      console.warn('EditProfile pickProfileImage', e);
+      Alert.alert('שגיאה', 'לא ניתן לעדכן את תמונת הפרופיל.');
+    } finally {
+      setPhotoUploading(false);
+    }
+  };
+
   const handleSave = async () => {
     if (!uid) {
       Alert.alert('שגיאה', 'לא נמצא משתמש מחובר.');
       return;
     }
 
-    if (!fullNameOrCompany.trim() || !phone.trim()) {
-      Alert.alert('חסר מידע', 'אנא מלא שם וטלפון.');
+    if (!phone.trim()) {
+      Alert.alert('חסר מידע', 'אנא מלא מספר טלפון.');
       return;
     }
 
@@ -108,7 +155,6 @@ export default function EditProfileScreen({ navigation }: Props) {
       setSaving(true);
 
       const update: any = {
-        fullNameOrCompany: fullNameOrCompany.trim(),
         phone: trimmedPhone,
         accountType,
         updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
@@ -184,21 +230,43 @@ export default function EditProfileScreen({ navigation }: Props) {
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
         >
-        {/* Avatar + basic info */}
+        {/* Avatar + pencil (tap to change photo) */}
         <View style={styles.avatarCard}>
-          <View style={styles.avatarCircle}>
-            <Icon name="account" size={40} color={COLORS.textSecondary} />
-          </View>
+          <TouchableOpacity
+            style={styles.avatarTouchable}
+            onPress={pickProfileImage}
+            activeOpacity={0.85}
+            disabled={photoUploading}
+            accessibilityLabel="שנה תמונת פרופיל"
+          >
+            <View style={styles.avatarCircle}>
+              {profileImageUrl ? (
+                <Image source={{ uri: profileImageUrl }} style={styles.avatarImage} resizeMode="cover" />
+              ) : (
+                <Icon name="account" size={40} color={COLORS.textSecondary} />
+              )}
+              {photoUploading ? (
+                <View style={styles.avatarLoadingOverlay}>
+                  <ActivityIndicator color="#fff" />
+                </View>
+              ) : null}
+            </View>
+            <View style={styles.pencilFab}>
+              <Icon name="pencil" size={18} color="#fff" />
+            </View>
+          </TouchableOpacity>
           <View style={styles.avatarInfo}>
-            <Text style={styles.avatarName}>{fullNameOrCompany || 'שם מלא'}</Text>
+            <Text style={styles.avatarName} numberOfLines={2}>
+              {fullNameOrCompany || '—'}
+            </Text>
             <Text style={styles.avatarRole}>
               {role === 'driver'
                 ? 'מוביל'
                 : role === 'sender'
-                ? 'שולח'
-                : role === 'receiver'
-                ? 'מקבל'
-                : 'משתמש'}
+                  ? 'שולח'
+                  : role === 'receiver'
+                    ? 'מקבל'
+                    : 'משתמש'}
             </Text>
           </View>
         </View>
@@ -245,14 +313,10 @@ export default function EditProfileScreen({ navigation }: Props) {
         {/* Text fields */}
         <View style={styles.section}>
           <Text style={styles.sectionLabel}>פרטים אישיים</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="שם מלא / שם חברה"
-            placeholderTextColor={COLORS.textSecondary}
-            value={fullNameOrCompany}
-            onChangeText={setFullNameOrCompany}
-            textAlign="right"
-          />
+          <View style={styles.readOnlyField}>
+            <Text style={styles.readOnlyLabel}>שם מלא / שם חברה (לא ניתן לשינוי)</Text>
+            <Text style={styles.readOnlyText}>{fullNameOrCompany || '—'}</Text>
+          </View>
           <TextInput
             style={styles.input}
             placeholder="מספר טלפון (05X-XXXXXXX)"
@@ -383,13 +447,41 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginBottom: SPACING.xl,
   },
+  avatarTouchable: {
+    position: 'relative',
+  },
   avatarCircle: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
+    width: 88,
+    height: 88,
+    borderRadius: 44,
     backgroundColor: COLORS.border,
     justifyContent: 'center',
     alignItems: 'center',
+    overflow: 'hidden',
+  },
+  avatarImage: {
+    width: 88,
+    height: 88,
+    borderRadius: 44,
+  },
+  avatarLoadingOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  pencilFab: {
+    position: 'absolute',
+    right: -4,
+    bottom: -4,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: COLORS.primary,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 2,
+    borderColor: COLORS.cardBackground,
   },
   avatarInfo: {
     flex: 1,
@@ -462,6 +554,13 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.border,
     marginBottom: SPACING.md,
+  },
+  readOnlyLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: COLORS.textSecondary,
+    textAlign: 'right',
+    marginBottom: 6,
   },
   readOnlyText: {
     fontSize: 16,

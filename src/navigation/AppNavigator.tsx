@@ -13,10 +13,11 @@ import CreateDeliveryScreen from '../screens/CreateDeliveryScreen';
 import DeliveryDetailsScreen from '../screens/DeliveryDetailsScreen';
 import CreateTripScreen from '../screens/CreateTripScreen';
 import TabNavigator from './TabNavigator';
-import ActiveDeliveryScreen from '../screens/ActiveDeliveryScreen';
-import MyDeliveriesScreen from '../screens/MyDeliveriesScreen';
-
 import UserProfileScreen from '../screens/UserProfileScreen';
+import DeliveryHistoryScreen from '../screens/DeliveryHistoryScreen';
+import TripHistoryScreen from '../screens/TripHistoryScreen';
+import TripDetailsScreen from '../screens/TripDetailsScreen';
+import InfoHubScreen from '../screens/InfoHubScreen';
 
 const Stack = createStackNavigator<RootStackParamList>();
 
@@ -40,7 +41,6 @@ const AppNavigator = ({ user, isProfileComplete }: AppNavigatorProps): React.JSX
         <>
           <Stack.Screen name="MainTabs" component={TabNavigator} />
           <Stack.Screen name="Account" component={AccountScreen} />
-          <Stack.Screen name="ActiveDelivery" component={ActiveDeliveryScreen} />
           <Stack.Screen name="UserProfile" component={UserProfileScreen} />
           <Stack.Screen
             name="CreateDelivery"
@@ -48,13 +48,16 @@ const AppNavigator = ({ user, isProfileComplete }: AppNavigatorProps): React.JSX
             options={{ presentation: 'modal' }}
           />
           <Stack.Screen name="DeliveryDetails" component={DeliveryDetailsScreen} />
-          <Stack.Screen name="MyDeliveries" component={MyDeliveriesScreen} />
+          <Stack.Screen name="DeliveryHistory" component={DeliveryHistoryScreen} />
+          <Stack.Screen name="TripHistory" component={TripHistoryScreen} />
+          <Stack.Screen name="TripDetails" component={TripDetailsScreen} />
           <Stack.Screen
             name="CreateTrip"
             component={CreateTripScreen}
             options={{ presentation: 'modal' }}
           />
           <Stack.Screen name="EditProfile" component={EditProfileScreen} />
+          <Stack.Screen name="InfoHub" component={InfoHubScreen} />
         </>
       )}
     </Stack.Navigator>

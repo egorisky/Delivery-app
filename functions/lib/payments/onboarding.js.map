@@ -1,0 +1,1 @@
+{"version":3,"file":"onboarding.js","sourceRoot":"","sources":["../../src/payments/onboarding.ts"],"names":[],"mappings":";;AAeA,sEAcC;AAzBD;;;;;;;;;;GAUG;AACI,KAAK,UAAU,6BAA6B,CACjD,KAA2B,EAC3B,QAAyB,EACzB,KAA4B;IAE5B,KAAK,KAAK,CAAC;IACX,KAAK,QAAQ,CAAC;IACd,KAAK,KAAK,CAAC;IACX,OAAO;QACL,EAAE,EAAE,KAAK;QACT,SAAS,EAAE,iBAAiB;QAC5B,OAAO,EACL,2GAA2G;KAC9G,CAAC;AACJ,CAAC"}

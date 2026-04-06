@@ -1,5 +1,5 @@
-// src/screens/MyDeliveriesScreen.tsx – list of deliveries created by the current user (sender)
-import React, { useCallback, useEffect, useState } from 'react';
+// Full-screen list of completed / cancelled deliveries (sender or driver)
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -10,7 +10,7 @@ import {
   RefreshControl,
   Image,
 } from 'react-native';
-import { useIsFocused } from '@react-navigation/native';
+import { useFocusEffect } from '@react-navigation/native';
 import { StackNavigationProp } from '@react-navigation/stack';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import auth from '@react-native-firebase/auth';
@@ -18,9 +18,7 @@ import firestore from '@react-native-firebase/firestore';
 import { RootStackParamList } from '../types/navigation';
 import { COLORS, SPACING, RADIUS } from '../constants/Colors';
 
-type MyDeliveriesScreenProps = {
-  navigation: StackNavigationProp<RootStackParamList, 'MyDeliveries'>;
-};
+type Props = { navigation: StackNavigationProp<RootStackParamList, 'DeliveryHistory'> };
 
 interface DeliveryItem {
   id: string;
@@ -28,40 +26,45 @@ interface DeliveryItem {
   origin: string;
   destination: string;
   price: number;
-  date?: string;
   status?: string;
-  deliveryCode?: string;
   images?: string[];
+  createdAt?: { toMillis: () => number };
   [key: string]: any;
 }
 
 const STATUS_LABELS: Record<string, string> = {
+  pending: 'ממתין',
   active: 'פעיל',
+  rescue_pending: 'חילוץ',
   in_progress: 'באיסוף',
   picked_up: 'במסירה',
   completed: 'הושלם',
   cancelled: 'בוטל',
+  expired: 'פג תוקף',
 };
 
-function MyDeliveriesScreen({ navigation }: MyDeliveriesScreenProps): React.JSX.Element {
-  const [list, setList] = useState<DeliveryItem[]>([]);
+function isHistoryStatus(status?: string): boolean {
+  return status === 'completed' || status === 'cancelled' || status === 'expired';
+}
+
+export default function DeliveryHistoryScreen({ navigation }: Props): React.JSX.Element {
+  const [rawList, setRawList] = useState<DeliveryItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const isFocused = useIsFocused();
   const uid = auth().currentUser?.uid;
 
-  const loadDeliveries = useCallback(async () => {
+  const list = useMemo(() => rawList.filter((d) => isHistoryStatus(d.status)), [rawList]);
+
+  const load = useCallback(async () => {
     if (!uid) {
-      setList([]);
-      setLoading(false);
-      setRefreshing(false);
+      setRawList([]);
       return;
     }
     try {
-      const snapshot = await firestore()
-        .collection('deliveries')
-        .where('createdBy', '==', uid)
-        .get();
+      const profileSnap = await firestore().collection('profiles').doc(uid).get();
+      const role = profileSnap.exists ? (profileSnap.data()?.role as string | undefined) : undefined;
+      const field = role === 'driver' ? 'assignedDriverId' : 'createdBy';
+      const snapshot = await firestore().collection('deliveries').where(field, '==', uid).get();
       const items: DeliveryItem[] = snapshot.docs.map((doc) => ({
         id: doc.id,
         ...doc.data(),
@@ -71,24 +74,38 @@ function MyDeliveriesScreen({ navigation }: MyDeliveriesScreenProps): React.JSX.
         const bTime = b.createdAt?.toMillis?.() ?? 0;
         return bTime - aTime;
       });
-      setList(items);
+      setRawList(items);
     } catch (e) {
-      console.error('MyDeliveries load error:', e);
-      setList([]);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
+      console.error('DeliveryHistory load error:', e);
+      setRawList([]);
     }
   }, [uid]);
 
-  useEffect(() => {
-    if (isFocused) loadDeliveries();
-  }, [isFocused, loadDeliveries]);
+  useFocusEffect(
+    useCallback(() => {
+      let cancelled = false;
+      (async () => {
+        setLoading(true);
+        try {
+          await load();
+        } finally {
+          if (!cancelled) setLoading(false);
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }, [load]),
+  );
 
-  const onRefresh = () => {
+  const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    loadDeliveries();
-  };
+    try {
+      await load();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [load]);
 
   const renderItem = ({ item }: { item: DeliveryItem }) => (
     <TouchableOpacity
@@ -104,7 +121,9 @@ function MyDeliveriesScreen({ navigation }: MyDeliveriesScreenProps): React.JSX.
         </View>
       )}
       <View style={styles.cardBody}>
-        <Text style={styles.cardTitle} numberOfLines={2}>{item.title}</Text>
+        <Text style={styles.cardTitle} numberOfLines={2}>
+          {item.title}
+        </Text>
         <View style={styles.cardRoute}>
           <Icon name="map-marker-outline" size={14} color={COLORS.textSecondary} />
           <Text style={styles.cardRouteText} numberOfLines={1}>
@@ -113,8 +132,16 @@ function MyDeliveriesScreen({ navigation }: MyDeliveriesScreenProps): React.JSX.
         </View>
         <View style={styles.cardFooter}>
           <Text style={styles.cardPrice}>₪{item.price}</Text>
-          <View style={[styles.statusBadge, item.status === 'completed' && styles.statusCompleted]}>
-            <Text style={styles.statusText}>{STATUS_LABELS[item.status || 'active'] || item.status}</Text>
+          <View
+            style={[
+              styles.statusBadge,
+              item.status === 'completed' && styles.statusCompleted,
+              item.status === 'cancelled' && styles.statusCancelled,
+            ]}
+          >
+            <Text style={styles.statusText}>
+              {STATUS_LABELS[item.status || 'active'] || item.status}
+            </Text>
           </View>
         </View>
       </View>
@@ -122,12 +149,10 @@ function MyDeliveriesScreen({ navigation }: MyDeliveriesScreenProps): React.JSX.
     </TouchableOpacity>
   );
 
-  const keyExtractor = (item: DeliveryItem) => item.id;
-
   if (!uid) {
     return (
       <View style={styles.center}>
-        <Text style={styles.emptyText}>יש להתחבר כדי לראות את המשלוחים שלך</Text>
+        <Text style={styles.emptyText}>יש להתחבר כדי לראות היסטוריה.</Text>
       </View>
     );
   }
@@ -141,27 +166,25 @@ function MyDeliveriesScreen({ navigation }: MyDeliveriesScreenProps): React.JSX.
   }
 
   return (
-    <View style={styles.container}>
+    <View style={styles.root}>
       <View style={styles.header}>
+        <View style={styles.backBtn} />
+        <Text style={styles.headerTitle}>היסטוריית משלוחים</Text>
         <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
           <Icon name="arrow-right" size={24} color={COLORS.textPrimary} />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>המשלוחים שלי</Text>
-        <View style={styles.backBtn} />
       </View>
       {list.length === 0 ? (
         <View style={styles.emptyState}>
-          <View style={styles.emptyIconWrap}>
-            <Icon name="package-variant" size={56} color={COLORS.textSecondary} />
-          </View>
-          <Text style={styles.emptyTitle}>אין משלוחים</Text>
-          <Text style={styles.emptySubtitle}>משלוחים שתפרסם יופיעו כאן. תוכל לצפות בקוד האימות ולשתף ב־WhatsApp.</Text>
+          <Icon name="history" size={56} color={COLORS.textSecondary} />
+          <Text style={styles.emptyTitle}>אין היסטוריה</Text>
+          <Text style={styles.emptySubtitle}>משלוחים שהושלמו או בוטלו יופיעו כאן.</Text>
         </View>
       ) : (
         <FlatList
           data={list}
+          keyExtractor={(item) => item.id}
           renderItem={renderItem}
-          keyExtractor={keyExtractor}
           contentContainerStyle={styles.listContent}
           refreshControl={
             <RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[COLORS.primary]} />
@@ -173,15 +196,13 @@ function MyDeliveriesScreen({ navigation }: MyDeliveriesScreenProps): React.JSX.
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: COLORS.background,
-  },
+  root: { flex: 1, backgroundColor: COLORS.background },
   center: {
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
     backgroundColor: COLORS.background,
+    padding: 24,
   },
   header: {
     flexDirection: 'row',
@@ -201,9 +222,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   headerTitle: {
+    flex: 1,
     fontSize: 18,
     fontWeight: '800',
     color: COLORS.textPrimary,
+    textAlign: 'center',
   },
   listContent: {
     padding: SPACING.lg,
@@ -274,6 +297,9 @@ const styles = StyleSheet.create({
   statusCompleted: {
     backgroundColor: 'rgba(76,175,80,0.25)',
   },
+  statusCancelled: {
+    backgroundColor: 'rgba(158,158,158,0.35)',
+  },
   statusText: {
     fontSize: 12,
     fontWeight: '600',
@@ -285,19 +311,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     padding: SPACING.xxl,
   },
-  emptyIconWrap: {
-    width: 100,
-    height: 100,
-    borderRadius: 50,
-    backgroundColor: COLORS.cardBackground,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: SPACING.xl,
-  },
   emptyTitle: {
     fontSize: 18,
     fontWeight: '800',
     color: COLORS.textPrimary,
+    marginTop: SPACING.lg,
     marginBottom: SPACING.sm,
   },
   emptySubtitle: {
@@ -312,5 +330,3 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
 });
-
-export default MyDeliveriesScreen;

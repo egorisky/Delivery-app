@@ -1,7 +1,17 @@
 // src/types/navigation.ts
 import { StackNavigationProp } from '@react-navigation/stack';
 import { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
-import { CompositeNavigationProp } from '@react-navigation/native';
+import { CompositeNavigationProp, NavigatorScreenParams } from '@react-navigation/native';
+
+// Bottom Tab Navigator Parameters
+export type TabParamList = {
+  /** Deep link / notification: highlight this assigned delivery on the map dock */
+  HomeTab: { focusDeliveryId?: string } | undefined;
+  PostTab: undefined;
+  Favorites: undefined;
+  Notifications: undefined;
+  Profile: { focusReviews?: boolean } | undefined;
+};
 
 // Main Stack Navigator Parameters
 export type RootStackParamList = {
@@ -9,24 +19,22 @@ export type RootStackParamList = {
   Login: undefined;
   ProfileSetup: undefined;
   EditProfile: undefined;
-  MainTabs: undefined;
-  Account: undefined;
+  MainTabs: NavigatorScreenParams<TabParamList> | undefined;
+  Account: { focusReviews?: boolean } | undefined;
   Home: undefined;
   CreateDelivery: undefined;
   DeliveryDetails: { deliveryId: string };
-  CreateTrip: undefined;
-  ActiveDelivery: { deliveryId: string };
-  UserProfile: { userId: string; deliveryId: string };
-  MyDeliveries: undefined;
-};
-
-// Bottom Tab Navigator Parameters
-export type TabParamList = {
-  HomeTab: undefined;
-  PostTab: undefined;
-  Favorites: undefined;
-  Notifications: undefined;
-  Profile: undefined;
+  TripDetails: { tripId: string };
+  CreateTrip: { editTripId?: string } | undefined;
+  UserProfile: {
+    userId: string;
+    deliveryId?: string;
+    notificationId?: string;
+    tripId?: string;
+  };
+  DeliveryHistory: undefined;
+  TripHistory: undefined;
+  InfoHub: { initialSegment?: 'safety' | 'help' | 'about' } | undefined;
 };
 
 // Composite navigation type for screens inside tabs that need to navigate to stack screens
@@ -41,11 +49,9 @@ export type FavoritesNavigationProp = CompositeNavigationProp<
 >;
 
 export type MessagesNavigationProp = CompositeNavigationProp<
-  BottomTabNavigationProp<TabParamList, 'Messages'>,
+  BottomTabNavigationProp<TabParamList, 'Notifications'>,
   StackNavigationProp<RootStackParamList>
 >;
-
-
 
 export type ProfileNavigationProp = CompositeNavigationProp<
   BottomTabNavigationProp<TabParamList, 'Profile'>,

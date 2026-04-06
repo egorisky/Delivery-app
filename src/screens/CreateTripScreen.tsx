@@ -1,8 +1,8 @@
 // src/screens/CreateTripScreen.tsx
-// 🚗 FIXED VERSION - Better Error Handling
-// ✅ Simple Autocomplete + Built-in DateTimePicker
+// 🚗 FIXED VERSION - Better Error Handling & UX
+// ✅ Simple Autocomplete + Built-in DateTimePicker + Scrollable Footer
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -16,13 +16,17 @@ import {
   Platform,
   Animated,
   Dimensions,
+  Keyboard,
 } from 'react-native';
 import { StackNavigationProp } from '@react-navigation/stack';
+import { RouteProp } from '@react-navigation/native';
 import { RootStackParamList } from '../types/navigation';
 import { COLORS } from '../constants/Colors';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
 import DateTimePicker from '@react-native-community/datetimepicker';
 
+import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import firebase from '@react-native-firebase/app';
 import auth, { FirebaseAuthTypes } from '@react-native-firebase/auth';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
@@ -32,52 +36,25 @@ const { width } = Dimensions.get('window');
 
 type CreateTripScreenProps = {
   navigation: StackNavigationProp<RootStackParamList, 'CreateTrip'>;
+  route: RouteProp<RootStackParamList, 'CreateTrip'>;
 };
 
-const TOTAL_STEPS = 3;
+function parseHHmmToDate(timeStr: string): Date {
+  const d = new Date();
+  const parts = (timeStr || '').split(':');
+  const h = parseInt(parts[0], 10);
+  const m = parseInt(parts[1], 10);
+  if (!Number.isNaN(h)) d.setHours(h, Number.isNaN(m) ? 0 : m, 0, 0);
+  return d;
+}
 
-const ISRAELI_CITIES = [
-  'תל אביב-יפו',
-  'ירושלים',
-  'חיפה',
-  'ראשון לציון',
-  'פתח תקווה',
-  'אשדוד',
-  'נתניה',
-  'באר שבע',
-  'בני ברק',
-  'חולון',
-  'רמת גן',
-  'אשקלון',
-  'רחובות',
-  'בת ים',
-  'כפר סבא',
-  'חדרה',
-  'הרצליה',
-  'מודיעין-מכבים-רעות',
-  'נצרת',
-  'לוד',
-  'רעננה',
-  'רמלה',
-  'קריית אתא',
-  'קריית גת',
-  'קריית מוצקין',
-  'נהריה',
-  'גבעתיים',
-  'יבנה',
-  'רמת השרון',
-  'אור יהודה',
-  'קריית ביאליק',
-  'כרמיאל',
-  'אופקים',
-  'טבריה',
-  'עכו',
-  'אילת',
-  'נס ציונה',
-  'הוד השרון',
-  'עפולה',
-  'בית שמש',
-];
+const TOTAL_STEPS = 3;
+const GOOGLE_PLACES_KEY = 'AIzaSyCorfiUip5R-_wv9yk8X42hn3P2QW4kn3I';
+
+type PlacePrediction = {
+  description: string;
+  place_id: string;
+};
 
 const VEHICLE_TYPES = [
   { label: 'רכב פרטי קטן', icon: '🚗', capacity: '1-2 חבילות קטנות' },
@@ -88,7 +65,8 @@ const VEHICLE_TYPES = [
   { label: 'משאית גדולה', icon: '🚛', capacity: 'מעל 1 טון' },
 ];
 
-function CreateTripScreen({ navigation }: CreateTripScreenProps): React.JSX.Element {
+function CreateTripScreen({ navigation, route }: CreateTripScreenProps): React.JSX.Element {
+  const editTripId = route.params?.editTripId;
   const [step, setStep] = useState(1);
   const [origin, setOrigin] = useState('');
   const [destination, setDestination] = useState('');
@@ -113,16 +91,24 @@ function CreateTripScreen({ navigation }: CreateTripScreenProps): React.JSX.Elem
   const [user, setUser] = useState<FirebaseAuthTypes.User | null>(null);
   const [initializing, setInitializing] = useState(true);
   const [loading, setLoading] = useState(false);
+  const [editLoading, setEditLoading] = useState(!!editTripId);
   
   const [originQuery, setOriginQuery] = useState('');
   const [destinationQuery, setDestinationQuery] = useState('');
   const [showOriginSuggestions, setShowOriginSuggestions] = useState(false);
   const [showDestinationSuggestions, setShowDestinationSuggestions] = useState(false);
-  const [originSuggestions, setOriginSuggestions] = useState<string[]>([]);
-  const [destinationSuggestions, setDestinationSuggestions] = useState<string[]>([]);
+  const [originSuggestions, setOriginSuggestions] = useState<PlacePrediction[]>([]);
+  const [destinationSuggestions, setDestinationSuggestions] = useState<PlacePrediction[]>([]);
+  const [originPlaceId, setOriginPlaceId] = useState<string | null>(null);
+  const [destinationPlaceId, setDestinationPlaceId] = useState<string | null>(null);
+  const [originLatLng, setOriginLatLng] = useState<{ lat: number; lng: number } | null>(null);
+  const [destinationLatLng, setDestinationLatLng] = useState<{ lat: number; lng: number } | null>(null);
   
   const [slideAnim] = useState(new Animated.Value(0));
   const [fadeAnim] = useState(new Animated.Value(1));
+  /** Prevents suggestion dropdown from reopening right after a list selection (same query still matches cities). */
+  const suppressOriginSuggestRef = useRef(false);
+  const suppressDestinationSuggestRef = useRef(false);
 
   useEffect(() => {
     GoogleSignin.configure({
@@ -167,30 +153,143 @@ function CreateTripScreen({ navigation }: CreateTripScreenProps): React.JSX.Elem
     return subscriber;
   }, [onAuthStateChanged]);
 
-  const filterCities = (query: string): string[] => {
-    if (!query || query.length < 2) return [];
-    return ISRAELI_CITIES.filter((city) => city.includes(query)).slice(0, 5);
+  useEffect(() => {
+    if (!editTripId || !user) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const doc = await firestore().collection('trips').doc(editTripId).get();
+        if (cancelled) return;
+        if (!doc.exists) {
+          Alert.alert('שגיאה', 'הנסיעה לא נמצאה');
+          navigation.goBack();
+          return;
+        }
+        const d = doc.data() as Record<string, any>;
+        if (d.driverId !== user.uid) {
+          Alert.alert('שגיאה', 'אין הרשאה לערוך נסיעה זו');
+          navigation.goBack();
+          return;
+        }
+        setOrigin(d.origin || '');
+        setDestination(d.destination || '');
+        if (d.departureDateObject) {
+          try {
+            setDepartureDate(new Date(d.departureDateObject));
+          } catch {
+            setDepartureDate(new Date());
+          }
+        }
+        setDepartureDateString(d.departureDate || '');
+        setDepartureTime(parseHHmmToDate(String(d.departureTime || '')));
+        setDepartureTimeString(d.departureTime || '');
+        const arr = String(d.arrivalTime || '');
+        setArrivalTime(parseHHmmToDate(arr === 'גמיש' ? '0:0' : arr));
+        setArrivalTimeString(arr === 'גמיש' ? '' : arr);
+        setSelectedVehicleType(d.vehicleType || '');
+        setAvailableSpace(d.availableSpace || '');
+        setMaxWeight(d.maxWeight && d.maxWeight !== 'לא צוין' ? d.maxWeight : '');
+        setNotes(d.notes || '');
+        setOriginPlaceId(d.originPlaceId || null);
+        setDestinationPlaceId(d.destinationPlaceId || null);
+        setOriginLatLng(d.originLatLng ?? null);
+        setDestinationLatLng(d.destinationLatLng ?? null);
+        setOriginQuery('');
+        setDestinationQuery('');
+      } catch (e) {
+        console.error(e);
+        Alert.alert('שגיאה', 'לא ניתן לטעון את הנסיעה');
+        navigation.goBack();
+      } finally {
+        if (!cancelled) setEditLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [editTripId, user, navigation]);
+
+  const fetchPlacePredictions = async (query: string): Promise<PlacePrediction[]> => {
+    if (!query || query.trim().length < 2) return [];
+    const url =
+      `https://maps.googleapis.com/maps/api/place/autocomplete/json` +
+      `?input=${encodeURIComponent(query.trim())}` +
+      `&key=${GOOGLE_PLACES_KEY}` +
+      `&language=iw` +
+      `&components=country:il`;
+    const res = await fetch(url);
+    const json = await res.json();
+    if (json.status !== 'OK') return [];
+    return (json.predictions || []).map((p: any) => ({
+      description: p.description,
+      place_id: p.place_id,
+    }));
+  };
+
+  const fetchPlaceDetails = async (placeId: string) => {
+    const url =
+      `https://maps.googleapis.com/maps/api/place/details/json` +
+      `?place_id=${encodeURIComponent(placeId)}` +
+      `&key=${GOOGLE_PLACES_KEY}` +
+      `&language=iw` +
+      `&fields=formatted_address,geometry`;
+    const res = await fetch(url);
+    const json = await res.json();
+    if (json.status !== 'OK') throw new Error('Place details failed');
+    return {
+      address: json.result.formatted_address as string,
+      lat: json.result.geometry.location.lat as number,
+      lng: json.result.geometry.location.lng as number,
+    };
   };
 
   useEffect(() => {
-    if (originQuery.length >= 2) {
-      const suggestions = filterCities(originQuery);
-      setOriginSuggestions(suggestions);
+    const t = setTimeout(async () => {
+      if (suppressOriginSuggestRef.current) {
+        suppressOriginSuggestRef.current = false;
+        setShowOriginSuggestions(false);
+        return;
+      }
+      if (!originQuery || originQuery.trim().length < 2) {
+        setOriginSuggestions([]);
+        setShowOriginSuggestions(false);
+        return;
+      }
+      if (originPlaceId && origin.trim() === originQuery.trim()) {
+        setShowOriginSuggestions(false);
+        return;
+      }
+      const suggestions = await fetchPlacePredictions(originQuery);
+      setOriginSuggestions(suggestions.slice(0, 6));
       setShowOriginSuggestions(suggestions.length > 0);
-    } else {
-      setShowOriginSuggestions(false);
-    }
-  }, [originQuery]);
+    }, 250);
+
+    return () => clearTimeout(t);
+  }, [originQuery, originPlaceId, origin]);
 
   useEffect(() => {
-    if (destinationQuery.length >= 2) {
-      const suggestions = filterCities(destinationQuery);
-      setDestinationSuggestions(suggestions);
+    const t = setTimeout(async () => {
+      if (suppressDestinationSuggestRef.current) {
+        suppressDestinationSuggestRef.current = false;
+        setShowDestinationSuggestions(false);
+        return;
+      }
+      if (!destinationQuery || destinationQuery.trim().length < 2) {
+        setDestinationSuggestions([]);
+        setShowDestinationSuggestions(false);
+        return;
+      }
+      if (destinationPlaceId && destination.trim() === destinationQuery.trim()) {
+        setShowDestinationSuggestions(false);
+        return;
+      }
+      const suggestions = await fetchPlacePredictions(destinationQuery);
+      setDestinationSuggestions(suggestions.slice(0, 6));
       setShowDestinationSuggestions(suggestions.length > 0);
-    } else {
-      setShowDestinationSuggestions(false);
-    }
-  }, [destinationQuery]);
+    }, 250);
+
+    return () => clearTimeout(t);
+  }, [destinationQuery, destinationPlaceId, destination]);
 
   const formatDate = (date: Date) => {
     const day = date.getDate().toString().padStart(2, '0');
@@ -263,6 +362,8 @@ function CreateTripScreen({ navigation }: CreateTripScreenProps): React.JSX.Elem
       case 1:
         if (!origin) missingFields.push('נקודת יציאה');
         if (!destination) missingFields.push('יעד');
+        if (!originLatLng) missingFields.push('בחירת נקודת יציאה מהרשימה');
+        if (!destinationLatLng) missingFields.push('בחירת יעד מהרשימה');
         if (!departureDateString) missingFields.push('תאריך יציאה');
         if (!departureTimeString) missingFields.push('שעת יציאה');
         break;
@@ -293,13 +394,14 @@ function CreateTripScreen({ navigation }: CreateTripScreenProps): React.JSX.Elem
     if (step > 1) {
       animateStepTransition('back');
       setStep(step - 1);
+    } else if (editTripId) {
+      navigation.goBack();
     } else {
       handleCancel();
     }
   };
 
   const handleSubmit = async () => {
-    // 🔥 Validation
     if (!origin || !destination || !departureDateString || !departureTimeString || !selectedVehicleType || !availableSpace) {
       Alert.alert('שגיאה', 'אנא מלא את כל השדות הנדרשים');
       return;
@@ -316,7 +418,6 @@ function CreateTripScreen({ navigation }: CreateTripScreenProps): React.JSX.Elem
     try {
       console.log('🟢 [CreateTrip] מתחיל פרסום נסיעה...');
       
-      // Get profile
       const profileSnap = await firestore().collection('profiles').doc(user.uid).get();
       
       if (!profileSnap.exists) {
@@ -331,6 +432,10 @@ function CreateTripScreen({ navigation }: CreateTripScreenProps): React.JSX.Elem
       const tripData = {
         origin: origin.trim(),
         destination: destination.trim(),
+        originPlaceId: originPlaceId || null,
+        destinationPlaceId: destinationPlaceId || null,
+        originLatLng: originLatLng || null,
+        destinationLatLng: destinationLatLng || null,
         departureDate: departureDateString,
         departureDateObject: departureDate.toISOString(),
         departureTime: departureTimeString,
@@ -339,7 +444,7 @@ function CreateTripScreen({ navigation }: CreateTripScreenProps): React.JSX.Elem
         availableSpace: availableSpace.trim(),
         maxWeight: maxWeight.trim() || 'לא צוין',
         notes: notes.trim() || '',
-        
+
         driverId: user.uid,
         driverName: profile?.fullNameOrCompany || user.displayName || 'נהג',
         driverPhone: profile?.phone || '',
@@ -347,47 +452,81 @@ function CreateTripScreen({ navigation }: CreateTripScreenProps): React.JSX.Elem
         driverVehicleType: driverInfo.vehicleType || '',
         driverVehicleSubType: driverInfo.vehicleSubType || '',
         driverLicensePlate: driverInfo.licensePlate || '',
-        
+
         status: 'active',
         createdAt: firebase.firestore.FieldValue.serverTimestamp(),
         updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
         views: 0,
         interestedCustomers: [],
+        interestedSenderIds: [],
       };
 
-      console.log('🟢 [CreateTrip] שומר נסיעה:', tripData);
-
-      const docRef = await firestore().collection('trips').add(tripData);
-      
-      console.log('🟢 [CreateTrip] נסיעה נשמרה בהצלחה! ID:', docRef.id);
-
-      Alert.alert(
-        '🎉 מעולה!',
-        'הנסיעה פורסמה בהצלחה!',
-        [
-          {
-            text: 'אישור',
-            onPress: () => {
-              setOrigin('');
-              setOriginQuery('');
-              setDestination('');
-              setDestinationQuery('');
-              setDepartureDate(new Date());
-              setDepartureDateString('');
-              setDepartureTime(new Date());
-              setDepartureTimeString('');
-              setArrivalTime(new Date());
-              setArrivalTimeString('');
-              setSelectedVehicleType('');
-              setAvailableSpace('');
-              setMaxWeight('');
-              setNotes('');
-              setStep(1);
-              navigation.navigate('MainTabs');
+      if (editTripId) {
+        await firestore()
+          .collection('trips')
+          .doc(editTripId)
+          .update({
+            origin: tripData.origin,
+            destination: tripData.destination,
+            originPlaceId: tripData.originPlaceId,
+            destinationPlaceId: tripData.destinationPlaceId,
+            originLatLng: tripData.originLatLng,
+            destinationLatLng: tripData.destinationLatLng,
+            departureDate: tripData.departureDate,
+            departureDateObject: tripData.departureDateObject,
+            departureTime: tripData.departureTime,
+            arrivalTime: tripData.arrivalTime,
+            vehicleType: tripData.vehicleType,
+            availableSpace: tripData.availableSpace,
+            maxWeight: tripData.maxWeight,
+            notes: tripData.notes,
+            driverName: tripData.driverName,
+            driverPhone: tripData.driverPhone,
+            driverEmail: tripData.driverEmail,
+            driverVehicleType: tripData.driverVehicleType,
+            driverVehicleSubType: tripData.driverVehicleSubType,
+            driverLicensePlate: tripData.driverLicensePlate,
+            updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+          });
+        Alert.alert('עודכן בהצלחה', 'פרטי הנסיעה נשמרו.', [
+          { text: 'אישור', onPress: () => navigation.goBack() },
+        ]);
+      } else {
+        console.log('🟢 [CreateTrip] שומר נסיעה:', tripData);
+        const docRef = await firestore().collection('trips').add(tripData);
+        console.log('🟢 [CreateTrip] נסיעה נשמרה בהצלחה! ID:', docRef.id);
+        Alert.alert(
+          '🎉 מעולה!',
+          'הנסיעה פורסמה בהצלחה!',
+          [
+            {
+              text: 'אישור',
+              onPress: () => {
+                setOrigin('');
+                setOriginQuery('');
+                setOriginPlaceId(null);
+                setOriginLatLng(null);
+                setDestination('');
+                setDestinationQuery('');
+                setDestinationPlaceId(null);
+                setDestinationLatLng(null);
+                setDepartureDate(new Date());
+                setDepartureDateString('');
+                setDepartureTime(new Date());
+                setDepartureTimeString('');
+                setArrivalTime(new Date());
+                setArrivalTimeString('');
+                setSelectedVehicleType('');
+                setAvailableSpace('');
+                setMaxWeight('');
+                setNotes('');
+                setStep(1);
+                navigation.navigate('MainTabs');
+              },
             },
-          },
-        ]
-      );
+          ]
+        );
+      }
     } catch (error: any) {
       console.log('🔴 [CreateTrip] שגיאה:', error);
       
@@ -421,7 +560,7 @@ function CreateTripScreen({ navigation }: CreateTripScreenProps): React.JSX.Elem
         { text: 'המשך', style: 'cancel' },
         {
           text: 'צא',
-          onPress: () => navigation.navigate('MainTabs'),
+          onPress: () => (editTripId ? navigation.goBack() : navigation.navigate('MainTabs')),
           style: 'destructive',
         },
       ]
@@ -454,6 +593,8 @@ function CreateTripScreen({ navigation }: CreateTripScreenProps): React.JSX.Elem
                 onChangeText={(text) => {
                   setOriginQuery(text);
                   setOrigin(text);
+                  setOriginPlaceId(null);
+                  setOriginLatLng(null);
                 }}
                 placeholder="התחל להקליד עיר..."
                 placeholderTextColor={COLORS.textSecondary}
@@ -466,17 +607,26 @@ function CreateTripScreen({ navigation }: CreateTripScreenProps): React.JSX.Elem
               
               {showOriginSuggestions && originSuggestions.length > 0 && (
                 <View style={styles.suggestionsContainer}>
-                  {originSuggestions.map((city, index) => (
+                  {originSuggestions.map((place) => (
                     <TouchableOpacity
-                      key={index}
+                      key={place.place_id}
                       style={styles.suggestionItem}
-                      onPress={() => {
-                        setOrigin(city);
-                        setOriginQuery(city);
-                        setShowOriginSuggestions(false);
+                      onPress={async () => {
+                        try {
+                          const details = await fetchPlaceDetails(place.place_id);
+                          Keyboard.dismiss();
+                          suppressOriginSuggestRef.current = true;
+                          setOrigin(details.address);
+                          setOriginQuery(details.address);
+                          setOriginPlaceId(place.place_id);
+                          setOriginLatLng({ lat: details.lat, lng: details.lng });
+                          setShowOriginSuggestions(false);
+                        } catch {
+                          Alert.alert('שגיאה', 'לא ניתן לבחור את הכתובת כעת');
+                        }
                       }}
                     >
-                      <Text style={styles.suggestionText}>📍 {city}</Text>
+                      <Text style={styles.suggestionText}>📍 {place.description}</Text>
                     </TouchableOpacity>
                   ))}
                 </View>
@@ -497,6 +647,8 @@ function CreateTripScreen({ navigation }: CreateTripScreenProps): React.JSX.Elem
                 onChangeText={(text) => {
                   setDestinationQuery(text);
                   setDestination(text);
+                  setDestinationPlaceId(null);
+                  setDestinationLatLng(null);
                 }}
                 placeholder="התחל להקליד עיר..."
                 placeholderTextColor={COLORS.textSecondary}
@@ -509,17 +661,26 @@ function CreateTripScreen({ navigation }: CreateTripScreenProps): React.JSX.Elem
               
               {showDestinationSuggestions && destinationSuggestions.length > 0 && (
                 <View style={styles.suggestionsContainer}>
-                  {destinationSuggestions.map((city, index) => (
+                  {destinationSuggestions.map((place) => (
                     <TouchableOpacity
-                      key={index}
+                      key={place.place_id}
                       style={styles.suggestionItem}
-                      onPress={() => {
-                        setDestination(city);
-                        setDestinationQuery(city);
-                        setShowDestinationSuggestions(false);
+                      onPress={async () => {
+                        try {
+                          const details = await fetchPlaceDetails(place.place_id);
+                          Keyboard.dismiss();
+                          suppressDestinationSuggestRef.current = true;
+                          setDestination(details.address);
+                          setDestinationQuery(details.address);
+                          setDestinationPlaceId(place.place_id);
+                          setDestinationLatLng({ lat: details.lat, lng: details.lng });
+                          setShowDestinationSuggestions(false);
+                        } catch {
+                          Alert.alert('שגיאה', 'לא ניתן לבחור את הכתובת כעת');
+                        }
                       }}
                     >
-                      <Text style={styles.suggestionText}>🎯 {city}</Text>
+                      <Text style={styles.suggestionText}>🎯 {place.description}</Text>
                     </TouchableOpacity>
                   ))}
                 </View>
@@ -771,26 +932,27 @@ function CreateTripScreen({ navigation }: CreateTripScreenProps): React.JSX.Elem
     }
   };
 
-  if (initializing) {
+  if (initializing || editLoading) {
     return (
-      <View style={[styles.container, styles.centerContent]}>
+      <SafeAreaView style={[styles.container, styles.centerContent]} edges={['top', 'bottom', 'left', 'right']}>
         <ActivityIndicator size="large" color={COLORS.primary} />
         <Text style={styles.loadingText}>טוען...</Text>
-      </View>
+      </SafeAreaView>
     );
   }
 
   return (
+    <SafeAreaView style={styles.container} edges={['top', 'bottom', 'left', 'right']}>
     <KeyboardAvoidingView
       style={styles.container}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <View style={styles.header}>
-        <TouchableOpacity onPress={handleBack} style={styles.backButton} disabled={loading}>
-          <Text style={styles.backButtonText}>{step === 1 ? '✕' : '←'}</Text>
-        </TouchableOpacity>
-        <Text style={styles.headerTitle}>נסיעה חדשה</Text>
         <View style={styles.placeholder} />
+        <Text style={styles.headerTitle}>{editTripId ? 'עריכת נסיעה' : 'נסיעה חדשה'}</Text>
+        <TouchableOpacity onPress={handleBack} style={styles.backButton} disabled={loading}>
+          <Icon name="arrow-right" size={24} color={COLORS.textPrimary} />
+        </TouchableOpacity>
       </View>
 
       <View style={styles.progressBarContainer}>
@@ -804,41 +966,45 @@ function CreateTripScreen({ navigation }: CreateTripScreenProps): React.JSX.Elem
 
       <ScrollView
         style={styles.content}
-        contentContainerStyle={styles.contentContainer}
+        contentContainerStyle={[styles.contentContainer, { flexGrow: 1 }]}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
       >
         {renderStepContent()}
-      </ScrollView>
 
-      <View style={styles.footer}>
-        {step < TOTAL_STEPS ? (
-          <TouchableOpacity
-            style={[styles.nextButton, loading && styles.buttonDisabled]}
-            onPress={handleNext}
-            disabled={loading}
-          >
-            <Text style={styles.nextButtonText}>המשך →</Text>
-          </TouchableOpacity>
-        ) : (
-          <TouchableOpacity
-            style={[styles.submitButton, loading && styles.buttonDisabled]}
-            onPress={handleSubmit}
-            disabled={loading}
-          >
-            {loading ? (
-              <ActivityIndicator color="white" />
-            ) : (
-              <Text style={styles.submitButtonText}>🚗 פרסם נסיעה</Text>
-            )}
-          </TouchableOpacity>
-        )}
-      </View>
+        {/* Footer moved inside ScrollView to avoid jumping over keyboard */}
+        <View style={styles.footer}>
+          {step < TOTAL_STEPS ? (
+            <TouchableOpacity
+              style={[styles.nextButton, loading && styles.buttonDisabled]}
+              onPress={handleNext}
+              disabled={loading}
+            >
+              <Text style={styles.nextButtonText}>המשך →</Text>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity
+              style={[styles.submitButton, loading && styles.buttonDisabled]}
+              onPress={handleSubmit}
+              disabled={loading}
+            >
+              {loading ? (
+                <ActivityIndicator color="white" />
+              ) : (
+                <Text style={styles.submitButtonText}>
+                  {editTripId ? '💾 שמור שינויים' : '🚗 פרסם נסיעה'}
+                </Text>
+              )}
+            </TouchableOpacity>
+          )}
+        </View>
+      </ScrollView>
     </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 
-// Styles remain the same as before...
 const styles = StyleSheet.create({
   container: {
     flex: 1,
@@ -858,7 +1024,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 20,
-    paddingTop: 50,
+    paddingTop: 14,
     paddingBottom: 15,
     backgroundColor: COLORS.cardBackground,
     borderBottomWidth: 1,
@@ -872,14 +1038,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
-  backButtonText: {
-    fontSize: 20,
-    color: COLORS.textPrimary,
-  },
   headerTitle: {
+    flex: 1,
     fontSize: 20,
     fontWeight: 'bold',
     color: COLORS.textPrimary,
+    textAlign: 'center',
   },
   placeholder: {
     width: 40,
@@ -894,6 +1058,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.border,
     borderRadius: 3,
     overflow: 'hidden',
+    flexDirection: 'row-reverse',
   },
   progressBarFill: {
     height: '100%',
@@ -904,7 +1069,8 @@ const styles = StyleSheet.create({
     marginTop: 8,
     fontSize: 12,
     color: COLORS.textSecondary,
-    textAlign: 'center',
+    textAlign: 'right',
+    width: '100%',
   },
   content: {
     flex: 1,
@@ -915,22 +1081,33 @@ const styles = StyleSheet.create({
   },
   stepHeader: {
     marginBottom: 30,
+    alignItems: 'flex-end',
+    width: '100%',
   },
   stepNumber: {
     fontSize: 14,
     color: COLORS.primary,
     fontWeight: '600',
     marginBottom: 8,
+    textAlign: 'right',
+    alignSelf: 'stretch',
+    writingDirection: 'rtl',
   },
   stepTitle: {
     fontSize: 28,
     fontWeight: 'bold',
     color: COLORS.textPrimary,
     marginBottom: 8,
+    textAlign: 'right',
+    alignSelf: 'stretch',
+    writingDirection: 'rtl',
   },
   stepSubtitle: {
     fontSize: 16,
     color: COLORS.textSecondary,
+    textAlign: 'right',
+    alignSelf: 'stretch',
+    writingDirection: 'rtl',
   },
   section: {
     marginBottom: 24,
@@ -1109,11 +1286,8 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   footer: {
-    padding: 20,
-    paddingBottom: 30,
-    backgroundColor: COLORS.cardBackground,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.border,
+    marginTop: 'auto',
+    paddingTop: 20,
   },
   nextButton: {
     backgroundColor: COLORS.primary,

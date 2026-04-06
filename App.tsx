@@ -1,21 +1,31 @@
 import React, { useEffect, useState } from 'react';
 import { Alert, Platform } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
+import {
+  NavigationContainer,
+  createNavigationContainerRef,
+  type NavigatorScreenParams,
+} from '@react-navigation/native';
 import auth, { FirebaseAuthTypes } from '@react-native-firebase/auth';
 import firestore from '@react-native-firebase/firestore';
 import messaging from '@react-native-firebase/messaging';
+import notifee, { AndroidImportance, EventType } from '@notifee/react-native';
 import AppNavigator from './src/navigation/AppNavigator';
 import { setupFCMTokenForUser } from './src/services/fcmService';
-import { RootStackParamList } from './src/types/navigation';
+import { isNotificationsRouteFocused } from './src/services/notificationsRouteFocus';
+import { RootStackParamList, TabParamList } from './src/types/navigation';
 import SplashScreen from './src/screens/SplashScreen';
 
 const navigationRef = createNavigationContainerRef<RootStackParamList>();
 
 type PendingNotificationNav =
-  | { name: 'UserProfile'; params: { userId: string; deliveryId: string } }
-  | { name: 'ActiveDelivery'; params: { deliveryId: string } }
-  | { name: 'DeliveryDetails'; params: { deliveryId: string } };
+  | {
+      name: 'UserProfile';
+      params: { userId: string; deliveryId?: string; notificationId?: string; tripId?: string };
+    }
+  | { name: 'MainTabs'; params: NavigatorScreenParams<TabParamList> }
+  | { name: 'DeliveryDetails'; params: { deliveryId: string } }
+  | { name: 'TripDetails'; params: { tripId: string } };
 
 const AppNavigatorWithProfileGate = AppNavigator as React.ComponentType<{
   user: FirebaseAuthTypes.User | null;
@@ -56,18 +66,41 @@ function App(): React.JSX.Element {
   }, []);
 
   useEffect(() => {
-    async function createChannel() {
+    async function registerFcmAndChannels() {
       await messaging().registerDeviceForRemoteMessages();
       if (Platform.OS === 'android') {
-        return;
+        await notifee.createChannel({
+          id: 'delivery_app_default',
+          name: 'DeliveryApp',
+          importance: AndroidImportance.HIGH,
+          sound: 'default',
+          vibration: true,
+        });
       }
     }
 
-    createChannel().catch((e) => console.warn('FCM registerDeviceForRemoteMessages failed:', e));
+    registerFcmAndChannels().catch((e) => console.warn('FCM / Notifee channel setup failed:', e));
 
-    const navigateFromNotificationData = (remoteMessage: any) => {
+    const navigateFromNotificationData = (remoteMessage: { data?: Record<string, string> } | null | undefined) => {
       const data = remoteMessage?.data ?? {};
       const type = data.type;
+
+      if (
+        type === 'TRIP_INTEREST_REQUEST' ||
+        type === 'TRIP_APPROVED_BY_DRIVER' ||
+        type === 'TRIP_INTEREST_SUPERSEDED' ||
+        type === 'TRIP_INTEREST_CANCELLED_BY_SENDER' ||
+        type === 'TRIP_INTEREST_REJECTED_BY_DRIVER'
+      ) {
+        const tid = data.tripId;
+        if (tid) {
+          setPendingNotificationNav({
+            name: 'TripDetails',
+            params: { tripId: String(tid) },
+          });
+        }
+        return;
+      }
 
       if (type === 'INTEREST_REQUEST') {
         const driverId = remoteMessage?.data?.driverId;
@@ -86,8 +119,11 @@ function App(): React.JSX.Element {
         const deliveryId = remoteMessage?.data?.deliveryId;
         if (deliveryId) {
           setPendingNotificationNav({
-            name: 'ActiveDelivery',
-            params: { deliveryId: String(deliveryId) },
+            name: 'MainTabs',
+            params: {
+              screen: 'HomeTab',
+              params: { focusDeliveryId: String(deliveryId) },
+            },
           });
         }
         return;
@@ -97,7 +133,21 @@ function App(): React.JSX.Element {
         const deliveryId = remoteMessage?.data?.deliveryId;
         if (deliveryId) {
           setPendingNotificationNav({
-            name: 'ActiveDelivery',
+            name: 'MainTabs',
+            params: {
+              screen: 'HomeTab',
+              params: { focusDeliveryId: String(deliveryId) },
+            },
+          });
+        }
+        return;
+      }
+
+      if (type === 'DRIVER_STARTED' || type === 'DELIVERY_START_REMINDER') {
+        const deliveryId = remoteMessage?.data?.deliveryId;
+        if (deliveryId) {
+          setPendingNotificationNav({
+            name: 'DeliveryDetails',
             params: { deliveryId: String(deliveryId) },
           });
         }
@@ -112,6 +162,26 @@ function App(): React.JSX.Element {
             params: { deliveryId: String(deliveryId) },
           });
         }
+        return;
+      }
+
+      if (type === 'RATING_RECEIVED') {
+        setPendingNotificationNav({
+          name: 'MainTabs',
+          params: {
+            screen: 'Profile',
+            params: { focusReviews: true },
+          },
+        });
+        return;
+      }
+
+      if (type === 'DELIVERY_LISTING_DELETED' || type === 'TRIP_LISTING_DELETED') {
+        setPendingNotificationNav({
+          name: 'MainTabs',
+          params: { screen: 'HomeTab', params: undefined },
+        });
+        return;
       }
     };
 
@@ -157,20 +227,72 @@ function App(): React.JSX.Element {
     });
 
     const unsubscribeForeground = messaging().onMessage(async (remoteMessage) => {
-      const title = remoteMessage.notification?.title ?? 'התראה חדשה';
-      const body = remoteMessage.notification?.body ?? '';
-      Alert.alert(title, body);
+      if (isNotificationsRouteFocused()) {
+        return;
+      }
+      const d = remoteMessage.data ?? {};
+      const title =
+        remoteMessage.notification?.title?.trim() ||
+        (typeof d.pushTitle === 'string' ? d.pushTitle.trim() : '') ||
+        'התראה חדשה';
+      const body =
+        remoteMessage.notification?.body?.trim() ||
+        (typeof d.pushBody === 'string' ? d.pushBody : '') ||
+        '';
+
+      const dataForLocal: Record<string, string> = {};
+      for (const key of Object.keys(d)) {
+        const v = d[key as keyof typeof d];
+        dataForLocal[key] = v != null ? String(v) : '';
+      }
+
+      try {
+        await notifee.displayNotification({
+          title: String(title),
+          body: String(body),
+          data: dataForLocal,
+          android: {
+            channelId: 'delivery_app_default',
+            pressAction: { id: 'default' },
+          },
+          ios: {
+            sound: 'default',
+            foregroundPresentationOptions: {
+              alert: true,
+              badge: true,
+              sound: true,
+              banner: true,
+              list: true,
+            },
+          },
+        });
+      } catch (e) {
+        console.warn('[PUSH] notifee.displayNotification failed, fallback Alert:', e);
+        Alert.alert(String(title), String(body));
+      }
+    });
+
+    const unsubscribeNotifeeForeground = notifee.onForegroundEvent(({ type, detail }) => {
+      if (type !== EventType.PRESS) return;
+      const raw = detail.notification?.data;
+      if (!raw) return;
+      const data: Record<string, string> = {};
+      for (const key of Object.keys(raw)) {
+        const v = raw[key];
+        data[key] = v != null ? String(v) : '';
+      }
+      navigateFromNotificationData({ data });
     });
 
     const unsubscribeOpenedApp = messaging().onNotificationOpenedApp((remoteMessage) => {
-      if (remoteMessage) navigateFromNotificationData(remoteMessage);
+      if (remoteMessage) navigateFromNotificationData(remoteMessage as { data?: Record<string, string> });
     });
 
     messaging()
       .getInitialNotification()
       .then((remoteMessage) => {
         console.log('[PUSH] getInitialNotification captured:', remoteMessage ?? null);
-        if (remoteMessage) navigateFromNotificationData(remoteMessage);
+        if (remoteMessage) navigateFromNotificationData(remoteMessage as { data?: Record<string, string> });
       })
       .catch(() => {});
 
@@ -178,6 +300,7 @@ function App(): React.JSX.Element {
       unsubscribeAuth();
       if (unsubscribeProfileSnapshot) unsubscribeProfileSnapshot();
       unsubscribeForeground();
+      unsubscribeNotifeeForeground();
       unsubscribeOpenedApp();
       if (unsubscribeTokenRefresh) unsubscribeTokenRefresh();
     };

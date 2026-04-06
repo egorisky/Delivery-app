@@ -1,5 +1,5 @@
 // src/screens/HomeScreen.tsx
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -15,10 +15,15 @@ import {
   InteractionManager,
   Linking,
   Modal,
+  Animated,
+  Dimensions,
+  ViewStyle,
 } from 'react-native';
-import MapView, { Marker, PROVIDER_GOOGLE, Polyline, Callout} from 'react-native-maps';
+import MapView, { Marker, PROVIDER_GOOGLE, Callout, Region } from 'react-native-maps';
 import Geolocation from 'react-native-geolocation-service';
-import { HomeScreenNavigationProp } from '../types/navigation';
+import { useRoute, useNavigation, RouteProp } from '@react-navigation/native';
+import { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
+import { HomeScreenNavigationProp, TabParamList } from '../types/navigation';
 import { COLORS, SPACING, RADIUS, TYPO, SHADOW, COMPONENTS } from '../constants/Colors';
 import auth, { FirebaseAuthTypes } from '@react-native-firebase/auth';
 import { Image } from 'react-native';
@@ -26,6 +31,10 @@ import ViewShot from 'react-native-view-shot';
 import firestore from '@react-native-firebase/firestore';
 import MapViewDirections from 'react-native-maps-directions';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+import { sendPushNotification } from '../services/sendPushNotification';
+import { getExpectedPinDigits } from '../utils/deliveryCode';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { bestRouteMatchScoreKm, RoutePoints } from '../utils/matching';
 
 type HomeScreenProps = {
   navigation: HomeScreenNavigationProp;
@@ -40,6 +49,7 @@ interface Delivery {
   price: number;
   date: string;
   dateObject?: string;
+  departureTime?: string;
   weight: string;
   packageType: string;
   images?: string[];
@@ -55,7 +65,8 @@ interface Delivery {
   status: 'pending' | 'active' | 'rescue_pending' | 'in_progress' | 'picked_up' | 'completed' | 'cancelled';
   assignedDriverId?: string;
   deliveryCode?: string;
-   assignedDriverPhone?: string | null;
+  verificationPin?: string;
+  assignedDriverPhone?: string | null;
   pickupLocation?: {
     lat: number;
     lng: number;
@@ -80,6 +91,7 @@ interface Delivery {
     lat: number;
     lng: number;
   };
+  createdAt?: any;
 }
 
 
@@ -102,36 +114,19 @@ interface Trip {
   vehicleType: string;
   notes: string;
   status: string;
+  approvedSenderId?: string;
+  originLatLng?: {
+    lat: number;
+    lng: number;
+  };
+  destinationLatLng?: {
+    lat: number;
+    lng: number;
+  };
   createdAt?: any;
   updatedAt?: any;
 }
     const GOOGLE_MAPS_APIKEY = 'AIzaSyCorfiUip5R-_wv9yk8X42hn3P2QW4kn3I';
-
-    const cityCoordinates: { [key: string]: { latitude: number; longitude: number } } = {
-      'תל אביב': { latitude: 32.0853, longitude: 34.7818 },
-      'תל-אביב': { latitude: 32.0853, longitude: 34.7818 },
-      ירושלים: { latitude: 31.7683, longitude: 35.2137 },
-      חיפה: { latitude: 32.794, longitude: 34.9896 },
-      אשדוד: { latitude: 31.8044, longitude: 34.6553 },
-      'באר שבע': { latitude: 31.2518, longitude: 34.7913 },
-      'באר-שבע': { latitude: 31.2518, longitude: 34.7913 },
-      רעננה: { latitude: 32.1843, longitude: 34.8708 },
-      'פתח תקווה': { latitude: 32.0878, longitude: 34.8878 },
-      'פתח-תקווה': { latitude: 32.0878, longitude: 34.8878 },
-      נתניה: { latitude: 32.3215, longitude: 34.8532 },
-      חולון: { latitude: 32.0117, longitude: 34.7692 },
-      'בני ברק': { latitude: 32.0833, longitude: 34.8339 },
-      'בני-ברק': { latitude: 32.0833, longitude: 34.8339 },
-      'רמת גן': { latitude: 32.0678, longitude: 34.8237 },
-      'רמת-גן': { latitude: 32.0678, longitude: 34.8237 },
-      אילת: { latitude: 29.5577, longitude: 34.9519 },
-      הרצליה: { latitude: 32.1656, longitude: 34.8433 },
-    };
-  
-    const getCityCoordinates = (cityName: string) => {
-      const normalized = (cityName || '').trim();
-      return cityCoordinates[normalized] || null;
-    };
 
     /** Haversine distance in km (fallback when MapViewDirections fails or has no result) */
     const getHaversineKm = (
@@ -152,7 +147,23 @@ interface Trip {
       const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
       return R * c;
     };
-  
+
+/** יעד ניווט לנהג: איסוף עד picked_up, אחר כך מסירה */
+const getDriverRouteDestination = (d: Delivery): { latitude: number; longitude: number } | null => {
+  if (d.status === 'picked_up') {
+    if (d.destinationCoord) return { ...d.destinationCoord };
+    if (d.destinationLatLng) {
+      return { latitude: d.destinationLatLng.lat, longitude: d.destinationLatLng.lng };
+    }
+    return null;
+  }
+  if (d.originCoord) return { ...d.originCoord };
+  if (d.originLatLng) {
+    return { latitude: d.originLatLng.lat, longitude: d.originLatLng.lng };
+  }
+  return null;
+};
+
 const PricePin = React.memo(({ price }: { price: number }) => {
   return (
     <View collapsable={false} style={styles.pricePinWrap}>
@@ -172,7 +183,10 @@ const PricePin = React.memo(({ price }: { price: number }) => {
 
 
 function HomeScreen({ navigation }: HomeScreenProps): React.JSX.Element {
+  const route = useRoute<RouteProp<TabParamList, 'HomeTab'>>();
+  const tabNavigation = useNavigation<BottomTabNavigationProp<TabParamList>>();
   const mapRef = useRef<MapView>(null);
+  const [mapRegion, setMapRegion] = useState<Region | null>(null);
   const [searchText, setSearchText] = useState('');
   const [selectedFilter] = useState('הכל');
   const [userLocation, setUserLocation] = useState<{ latitude: number; longitude: number } | null>(
@@ -189,12 +203,26 @@ function HomeScreen({ navigation }: HomeScreenProps): React.JSX.Element {
   const [_user, setUser] = useState<FirebaseAuthTypes.User | null>(auth().currentUser);
   const [userProfile, setUserProfile] = useState<any>(null);
   const [myDeliveries, setMyDeliveries] = useState<Delivery[]>([]);
-  const [myActiveTasks, setMyActiveTasks] = useState<Delivery[]>([]);
 
   const markerShotRefs = useRef<Record<string, ViewShot | null>>({});
   const [markerIconById, setMarkerIconById] = useState<Record<string, string>>({});
+  const tripMarkerShotRefs = useRef<Record<string, ViewShot | null>>({});
+  const [tripMarkerIconById, setTripMarkerIconById] = useState<Record<string, string>>({});
   const [profilePhotoByUid, setProfilePhotoByUid] = useState<Record<string, string>>({});
-  const [activeDelivery, setActiveDelivery] = useState<Delivery | null>(null);
+  const senderTripsScrollRef = useRef<ScrollView>(null);
+  const driverCardsScrollRef = useRef<ScrollView>(null);
+  const [highlightedTripId, setHighlightedTripId] = useState<string | null>(null);
+  const tripCardPulse = useRef(new Animated.Value(1)).current;
+  /** All deliveries assigned to this driver (מאושר / בביצוע / בדרך למסירה) */
+  const [assignedDeliveries, setAssignedDeliveries] = useState<Delivery[]>([]);
+  const [selectedAssignedId, setSelectedAssignedId] = useState<string | null>(null);
+  const assignedCountPrevRef = useRef(0);
+
+  const sheetDetailHeight = useRef(new Animated.Value(0)).current;
+  const [jobSheetExpanded, setJobSheetExpanded] = useState(false);
+  /** Keeps toggle / double-tap in sync while spring is running (avoids state bugs) */
+  const jobSheetExpandedRef = useRef(false);
+  const insets = useSafeAreaInsets();
 
   // Verification modal (driver confirms delivery with OTP)
   const [verifyModalVisible, setVerifyModalVisible] = useState(false);
@@ -203,87 +231,139 @@ function HomeScreen({ navigation }: HomeScreenProps): React.JSX.Element {
   const [verifySuccess, setVerifySuccess] = useState(false);
   const verifyInputRef = useRef<TextInput>(null);
 
-  // Distance to current target (origin/destination) for proximity logic
-  const [distanceToTargetKm, setDistanceToTargetKm] = useState<number | null>(null);
+  // Distance to current route target (from MapViewDirections / fallback) — display only
+  const [_distanceToTargetKm, setDistanceToTargetKm] = useState<number | null>(null);
   const [confirmActionLoading, setConfirmActionLoading] = useState(false);
+  const [rescuingJobId, setRescuingJobId] = useState<string | null>(null);
+
+  const WINDOW_HEIGHT = Dimensions.get('window').height;
+  const JOB_SHEET_EXPANDED = Math.min(480, Math.round(WINDOW_HEIGHT * 0.54));
+
+  const activeDelivery = useMemo(
+    () => assignedDeliveries.find((d) => d.id === selectedAssignedId) ?? null,
+    [assignedDeliveries, selectedAssignedId],
+  );
+
+  const assignedToMeIds = useMemo(
+    () => new Set(assignedDeliveries.map((d) => d.id)),
+    [assignedDeliveries],
+  );
+
+  const sortAssignedDeliveries = useCallback((list: Delivery[]) => {
+    const rank = (s: string) => {
+      if (s === 'picked_up') return 0;
+      if (s === 'in_progress') return 1;
+      return 2;
+    };
+    return [...list].sort((a, b) => rank(a.status) - rank(b.status));
+  }, []);
 
   useEffect(() => {
-    // 1. בדיקה שהמשתמש מחובר ושיש לו UID
     if (!userProfile?.uid) {
-      setActiveDelivery(null);
+      setAssignedDeliveries([]);
+      setSelectedAssignedId(null);
       return;
     }
 
     const unsubscribe = firestore()
       .collection('deliveries')
       .where('assignedDriverId', '==', userProfile.uid)
-      .where('status', 'in', ['in_progress', 'picked_up'])
-      .onSnapshot(
-        snapshot => {
-        // 2. טיפול במקרה שהמשלוח נמחק או שהסטטוס השתנה ל-completed/cancelled
-        if (snapshot && !snapshot.empty) {
-          const doc = snapshot.docs[0];
-          const data = doc.data();
-
-          // 3. עדכון ה-State רק אם הנתונים באמת קיימים (מניעת קריסות)
-          if (data) {
-            setActiveDelivery({ id: doc.id, ...data } as Delivery);
-          }
-        } else {
-          // אם אין תוצאות, אנחנו מאפסים את ה-Active Delivery (הבאנר ייעלם)
-          if (activeDelivery) {
-            Alert.alert(
-              'המשלוח בוטל או הושלם',
-              'המשלוח כבר לא פעיל. המסך יסגר.'
-            );
-          }
-          setActiveDelivery(null);
-        }
-        },
-        error => {
-          console.error('Error listening to active delivery:', error);
-        }
-      );
-
-    return () => unsubscribe();
-  }, [userProfile?.uid, activeDelivery]);
-
-  useEffect(() => {
-    if (!userProfile?.uid || userProfile?.role !== 'driver') {
-      setMyActiveTasks([]);
-      return;
-    }
-
-    const unsubscribe = firestore()
-      .collection('deliveries')
-      .where('assignedDriverId', '==', userProfile.uid)
-      .where('status', '==', 'active')
+      .where('status', 'in', ['active', 'in_progress', 'picked_up'])
       .onSnapshot(
         (snapshot) => {
-          const tasks: Delivery[] = snapshot.docs.map((doc) => {
-            const data = doc.data();
-            return {
-              id: doc.id,
-              title: data.title || '',
-              origin: data.origin || '',
-              destination: data.destination || '',
-              price: data.price || 0,
-              date: data.date || '',
-              weight: data.weight || '',
-              packageType: data.packageType || 'אחר',
-              createdBy: data.createdBy || '',
-              status: data.status || 'active',
-              createdByPhone: data.createdByPhone || '',
-              deliveryCode: data.deliveryCode || '',
-            } as Delivery;
-          });
-          setMyActiveTasks(tasks);
+          const list: Delivery[] = snapshot.docs.map(
+            (doc) => ({ id: doc.id, ...doc.data() } as Delivery),
+          );
+          const sorted = sortAssignedDeliveries(list);
+          setAssignedDeliveries(sorted);
+
+          const prev = assignedCountPrevRef.current;
+          if (prev > 0 && sorted.length === 0) {
+            Alert.alert('המשלוח בוטל או הושלם', 'אין משימות משובצות פעילות.');
+          }
+          assignedCountPrevRef.current = sorted.length;
         },
-        () => setMyActiveTasks([]),
+        (error) => {
+          console.error('Error listening to assigned deliveries:', error);
+        },
       );
 
     return () => unsubscribe();
-  }, [userProfile?.uid, userProfile?.role]);
+  }, [userProfile?.uid, sortAssignedDeliveries]);
+
+  useEffect(() => {
+    if (assignedDeliveries.length === 0) {
+      setSelectedAssignedId(null);
+      return;
+    }
+    setSelectedAssignedId((prev) => {
+      if (prev && assignedDeliveries.some((d) => d.id === prev)) return prev;
+      return assignedDeliveries[0].id;
+    });
+  }, [assignedDeliveries]);
+
+  const collapseJobSheetImmediate = useCallback(() => {
+    sheetDetailHeight.stopAnimation();
+    sheetDetailHeight.setValue(0);
+    jobSheetExpandedRef.current = false;
+    setJobSheetExpanded(false);
+  }, [sheetDetailHeight]);
+
+  useEffect(() => {
+    if (assignedDeliveries.length === 0) {
+      collapseJobSheetImmediate();
+    }
+  }, [assignedDeliveries.length, collapseJobSheetImmediate]);
+
+  const animateJobSheet = useCallback(
+    (expanded: boolean) => {
+      sheetDetailHeight.stopAnimation();
+      jobSheetExpandedRef.current = expanded;
+      setJobSheetExpanded(expanded);
+      Animated.spring(sheetDetailHeight, {
+        toValue: expanded ? JOB_SHEET_EXPANDED : 0,
+        useNativeDriver: false,
+        friction: 8,
+        tension: 70,
+        restDisplacementThreshold: 0.5,
+        restSpeedThreshold: 0.5,
+      }).start(({ finished }) => {
+        if (finished && !expanded) {
+          sheetDetailHeight.setValue(0);
+        }
+      });
+    },
+    [JOB_SHEET_EXPANDED, sheetDetailHeight],
+  );
+
+  /** Same-row assigned cards: tap opens sheet; tap again on selected + expanded collapses */
+  const onAssignedRideCardPress = useCallback(
+    (id: string) => {
+      if (id === selectedAssignedId && jobSheetExpandedRef.current) {
+        animateJobSheet(false);
+        return;
+      }
+      setSelectedAssignedId(id);
+      animateJobSheet(true);
+    },
+    [selectedAssignedId, animateJobSheet],
+  );
+
+  const openActiveDeliveryDetails = useCallback(() => {
+    if (!activeDelivery?.id) return;
+    animateJobSheet(false);
+    navigation.navigate('DeliveryDetails', { deliveryId: activeDelivery.id });
+  }, [activeDelivery?.id, animateJobSheet, navigation]);
+
+  const focusDeliveryId = route.params?.focusDeliveryId;
+  useEffect(() => {
+    if (!focusDeliveryId) return;
+    const found = assignedDeliveries.some((d) => d.id === focusDeliveryId);
+    if (!found) return;
+    setSelectedAssignedId(focusDeliveryId);
+    animateJobSheet(true);
+    tabNavigation.setParams({ focusDeliveryId: undefined });
+  }, [focusDeliveryId, assignedDeliveries, animateJobSheet, tabNavigation]);
 
   const getDriverStructure = useCallback((p: any) => {
     if (!p || p.role !== 'driver' || !p.driver) return null;
@@ -333,7 +413,8 @@ function HomeScreen({ navigation }: HomeScreenProps): React.JSX.Element {
 
     const unsubscribe = firestore()
       .collection('deliveries')
-      .where('status', 'in', ['pending', 'rescue_pending'])
+      /** Open listings: legacy `pending` / rescue + new posts from CreateDelivery (`active`). */
+      .where('status', 'in', ['pending', 'rescue_pending', 'active'])
       .onSnapshot(
         snapshot => {
           console.log('🟢 [HomeScreen] קיבלתי נתונים מ-Firebase:', snapshot.size, 'משלוחים');
@@ -361,8 +442,12 @@ return {
   originLatLng: data.originLatLng ?? undefined,
   destinationLatLng: data.destinationLatLng ?? undefined,
 
-  originCoord: getCityCoordinates(data.origin),
-  destinationCoord: getCityCoordinates(data.destination),
+  originCoord: data.originLatLng
+    ? { latitude: data.originLatLng.lat, longitude: data.originLatLng.lng }
+    : undefined,
+  destinationCoord: data.destinationLatLng
+    ? { latitude: data.destinationLatLng.lat, longitude: data.destinationLatLng.lng }
+    : undefined,
   images: Array.isArray(data.images) ? data.images : [],
   imageCount: typeof data.imageCount === 'number' ? data.imageCount : 0,
 
@@ -419,6 +504,9 @@ return {
               vehicleType: data.vehicleType || '',
               notes: data.notes || '',
               status: data.status || '',
+              approvedSenderId: data.approvedSenderId || undefined,
+              originLatLng: data.originLatLng ?? undefined,
+              destinationLatLng: data.destinationLatLng ?? undefined,
               createdAt: data.createdAt,
               updatedAt: data.updatedAt,
             };
@@ -469,14 +557,10 @@ return {
     setTimeout(() => setRefreshing(false), 1000);
   };
 
-  const filteredDeliveries = deliveries.filter(d => {
-    const matchesSearch =
-      d.title.toLowerCase().includes(searchText.toLowerCase()) ||
-      d.origin.toLowerCase().includes(searchText.toLowerCase()) ||
-      d.destination.toLowerCase().includes(searchText.toLowerCase());
-    const matchesFilter = selectedFilter === 'הכל' || d.packageType === selectedFilter;
-    return matchesSearch && matchesFilter;
-  });
+  const myPublishedTrips = useMemo(
+    () => trips.filter((t) => t.driverId === userProfile?.uid && t.status === 'active'),
+    [trips, userProfile?.uid],
+  );
 
   const filteredDrivers = deliveries.filter(d => {
     const matchesSearch =
@@ -484,8 +568,168 @@ return {
       d.origin.toLowerCase().includes(searchText.toLowerCase()) ||
       d.destination.toLowerCase().includes(searchText.toLowerCase());
     const matchesFilter = selectedFilter === 'הכל' || d.packageType === selectedFilter;
-    return matchesSearch && matchesFilter;
+    const isPubliclyOpen = !d.assignedDriverId;
+    return matchesSearch && matchesFilter && !assignedToMeIds.has(d.id) && isPubliclyOpen;
   });
+
+  const getDeliveryRoutePoints = useCallback((delivery: Delivery): RoutePoints | null => {
+    const origin =
+      delivery.originLatLng ??
+      (delivery.originCoord ? { lat: delivery.originCoord.latitude, lng: delivery.originCoord.longitude } : undefined);
+    const destination =
+      delivery.destinationLatLng ??
+      (delivery.destinationCoord
+        ? { lat: delivery.destinationCoord.latitude, lng: delivery.destinationCoord.longitude }
+        : undefined);
+
+    if (!origin || !destination) return null;
+    return { origin, destination };
+  }, []);
+
+  const getTripRoutePoints = useCallback((trip: Trip): RoutePoints | null => {
+    const origin = trip.originLatLng;
+    const destination = trip.destinationLatLng;
+
+    if (!origin || !destination) return null;
+    return { origin, destination };
+  }, []);
+
+  const driverReferenceRoutes = useMemo(
+    () =>
+      myPublishedTrips
+        .map(getTripRoutePoints)
+        .filter((routePoints): routePoints is RoutePoints => Boolean(routePoints)),
+    [myPublishedTrips, getTripRoutePoints],
+  );
+
+  const senderReferenceDelivery = useMemo(() => {
+    const activeOrPending = myDeliveries.filter(
+      (d) => d.status === 'pending' || d.status === 'active' || d.status === 'rescue_pending',
+    );
+    if (activeOrPending.length === 0) return null;
+
+    const sorted = [...activeOrPending].sort((a, b) => {
+      const aTs = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
+      const bTs = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
+      return bTs - aTs;
+    });
+    return sorted[0];
+  }, [myDeliveries]);
+
+  const senderReferenceRoute = useMemo(
+    () => (senderReferenceDelivery ? getDeliveryRoutePoints(senderReferenceDelivery) : null),
+    [senderReferenceDelivery, getDeliveryRoutePoints],
+  );
+
+  const rankedDrivers = useMemo(() => {
+    if (driverReferenceRoutes.length === 0) return filteredDrivers;
+
+    return [...filteredDrivers].sort((a, b) => {
+      const routeA = getDeliveryRoutePoints(a);
+      const routeB = getDeliveryRoutePoints(b);
+
+      const scoreA = routeA
+        ? bestRouteMatchScoreKm(routeA.origin, routeA.destination, driverReferenceRoutes)
+        : Number.POSITIVE_INFINITY;
+      const scoreB = routeB
+        ? bestRouteMatchScoreKm(routeB.origin, routeB.destination, driverReferenceRoutes)
+        : Number.POSITIVE_INFINITY;
+
+      return scoreA - scoreB;
+    });
+  }, [filteredDrivers, driverReferenceRoutes, getDeliveryRoutePoints]);
+
+  const rankedTripsForSender = useMemo(() => {
+    const visibleTrips = trips.filter((t) => {
+      const isAlreadyApprovedForAnotherSender =
+        !!t.approvedSenderId && t.approvedSenderId !== userProfile?.uid;
+      return !isAlreadyApprovedForAnotherSender;
+    });
+
+    if (!senderReferenceRoute) return visibleTrips;
+
+    return [...visibleTrips].sort((a, b) => {
+      const routeA = getTripRoutePoints(a);
+      const routeB = getTripRoutePoints(b);
+
+      const scoreA = routeA
+        ? bestRouteMatchScoreKm(senderReferenceRoute.origin, senderReferenceRoute.destination, [routeA])
+        : Number.POSITIVE_INFINITY;
+      const scoreB = routeB
+        ? bestRouteMatchScoreKm(senderReferenceRoute.origin, senderReferenceRoute.destination, [routeB])
+        : Number.POSITIVE_INFINITY;
+
+      return scoreA - scoreB;
+    });
+  }, [trips, senderReferenceRoute, getTripRoutePoints, userProfile?.uid]);
+
+  const shouldShowDiscoveryMarkers = !!mapRegion && mapRegion.latitudeDelta <= 0.35;
+  const isCoordInVisibleRegion = useCallback(
+    (coord: { latitude: number; longitude: number }) => {
+      if (!mapRegion) return false;
+      const halfLat = mapRegion.latitudeDelta / 2;
+      const halfLng = mapRegion.longitudeDelta / 2;
+      const minLat = mapRegion.latitude - halfLat;
+      const maxLat = mapRegion.latitude + halfLat;
+      const minLng = mapRegion.longitude - halfLng;
+      const maxLng = mapRegion.longitude + halfLng;
+      return (
+        coord.latitude >= minLat &&
+        coord.latitude <= maxLat &&
+        coord.longitude >= minLng &&
+        coord.longitude <= maxLng
+      );
+    },
+    [mapRegion],
+  );
+
+  const focusSenderTripCard = useCallback(
+    (tripId: string) => {
+      const idx = rankedTripsForSender.findIndex((t) => t.id === tripId);
+      if (idx < 0) return;
+
+      const cardWidth = 200;
+      const cardGap = SPACING.lg;
+      senderTripsScrollRef.current?.scrollTo({
+        x: idx * (cardWidth + cardGap),
+        animated: true,
+      });
+
+      setHighlightedTripId(tripId);
+      tripCardPulse.setValue(1);
+      Animated.sequence([
+        Animated.timing(tripCardPulse, {
+          toValue: 1.07,
+          duration: 170,
+          useNativeDriver: true,
+        }),
+        Animated.timing(tripCardPulse, {
+          toValue: 1,
+          duration: 200,
+          useNativeDriver: true,
+        }),
+      ]).start(() => {
+        setTimeout(() => setHighlightedTripId((prev) => (prev === tripId ? null : prev)), 250);
+      });
+    },
+    [rankedTripsForSender, tripCardPulse],
+  );
+
+  useEffect(() => {
+    if (userProfile?.role !== 'driver') return;
+    const t = setTimeout(() => {
+      driverCardsScrollRef.current?.scrollToEnd({ animated: false });
+    }, 40);
+    return () => clearTimeout(t);
+  }, [userProfile?.role, rankedDrivers.length, assignedDeliveries.length]);
+
+  useEffect(() => {
+    if (userProfile?.role !== 'sender') return;
+    const t = setTimeout(() => {
+      senderTripsScrollRef.current?.scrollToEnd({ animated: false });
+    }, 40);
+    return () => clearTimeout(t);
+  }, [userProfile?.role, rankedTripsForSender.length]);
 
     useEffect(() => {
   const uids = Array.from(
@@ -533,6 +777,46 @@ return {
   };
 }, [filteredDrivers, profilePhotoByUid]);
 
+  useEffect(() => {
+    const driverIds = Array.from(
+      new Set(rankedTripsForSender.map((t) => t.driverId).filter(Boolean))
+    ) as string[];
+
+    const missing = driverIds.filter((uid) => !profilePhotoByUid[uid]);
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const chunks: string[][] = [];
+        for (let i = 0; i < missing.length; i += 10) {
+          chunks.push(missing.slice(i, i + 10));
+        }
+        const updates: Record<string, string> = {};
+        for (const chunk of chunks) {
+          const snap = await firestore()
+            .collection('profiles')
+            .where(firestore.FieldPath.documentId(), 'in', chunk)
+            .get();
+          snap.docs.forEach((doc) => {
+            const data = doc.data() as any;
+            if (data?.photoURL) updates[doc.id] = data.photoURL;
+            if (data?.profileImageUrl) updates[doc.id] = data.profileImageUrl;
+          });
+        }
+        if (!cancelled && Object.keys(updates).length) {
+          setProfilePhotoByUid((prev) => ({ ...prev, ...updates }));
+        }
+      } catch (e) {
+        console.log('Trip driver photo fetch error:', e);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [rankedTripsForSender, profilePhotoByUid]);
+
 
 
   useEffect(() => {
@@ -559,6 +843,28 @@ return {
       }, 50);
     });
   }, [filteredDrivers, markerIconById]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android' || userProfile?.role !== 'sender') return;
+
+    rankedTripsForSender.forEach((t) => {
+      const id = t.id;
+      const driverPhoto = t.driverId ? profilePhotoByUid[t.driverId] : undefined;
+      // If we still don't have a real profile photo, keep existing icon/fallback.
+      // Once photo arrives, recapture even if an icon already exists.
+      if (!driverPhoto && tripMarkerIconById[id]) return;
+
+      const ref = tripMarkerShotRefs.current[id];
+      if (!ref) return;
+      setTimeout(async () => {
+        try {
+          const uri = await (ref as any).capture?.();
+          if (!uri) return;
+          setTripMarkerIconById((prev) => ({ ...prev, [id]: uri }));
+        } catch (_) {}
+      }, 260);
+    });
+  }, [rankedTripsForSender, tripMarkerIconById, userProfile?.role, profilePhotoByUid]);
 
 
   // Continuous location tracking (watchPosition) with cleanup to avoid leaks
@@ -656,39 +962,267 @@ useEffect(() => {
   };
 
   const verifyAndComplete = async () => {
-    if (!activeDelivery || verifyCode.length !== 4 || verifyLoading) return;
+    const typedDigits = String(verifyCode).replace(/\D/g, '');
+    if (!activeDelivery || typedDigits.length !== 4 || verifyLoading) return;
 
-    // השוואה קפדנית כמחרוזות (כולל אפסים מובילים)
-    const expected = String(activeDelivery.deliveryCode ?? '').padStart(4, '0').trim();
-    const entered = String(verifyCode).padStart(4, '0').trim();
-    if (entered !== expected) {
-      Alert.alert(
-        'קוד לא תקין',
-        'Invalid code. Please ask the receiver for the correct code.'
-      );
+    const currentUid = auth().currentUser?.uid;
+    if (!currentUid || activeDelivery.assignedDriverId !== currentUid) {
+      Alert.alert('שגיאה', 'רק הנהג המשובץ יכול להשלים את המשלוח.');
       return;
     }
 
+    const deliveryId = activeDelivery.id;
     setVerifyLoading(true);
     try {
-      await firestore()
-        .collection('deliveries')
-        .doc(activeDelivery.id)
-        .update({ status: 'completed' });
+      const latestSnap = await firestore().collection('deliveries').doc(deliveryId).get();
+      if (!latestSnap.exists) {
+        Alert.alert('שגיאה', 'המשלוח לא נמצא.');
+        return;
+      }
+      const latestData = latestSnap.data() as Delivery;
+      const expectedDigits = getExpectedPinDigits(latestData);
+      const enteredDigits = typedDigits;
+      if (expectedDigits.length !== 4) {
+        Alert.alert(
+          'אין קוד אימות',
+          'למשלוח זה לא הוגדר קוד אימות תקין. פנה לשולח.',
+        );
+        return;
+      }
+      if (enteredDigits !== expectedDigits) {
+        Alert.alert('קוד לא תקין', 'בקש מהמקבל את קוד האימות הנכון (4 ספרות).');
+        return;
+      }
 
-      // אנימציית הצלחה קצרה לפני סגירה
+      const deliveryRef = firestore().collection('deliveries').doc(deliveryId);
+      const driverProfileRef = firestore().collection('profiles').doc(currentUid);
+
+      await firestore().runTransaction(async (tx) => {
+        const deliverySnap = await tx.get(deliveryRef);
+        if (!deliverySnap.exists) throw new Error('משלוח לא נמצא');
+        const latest = deliverySnap.data() as any;
+        if ((latest?.assignedDriverId ?? null) !== currentUid) {
+          throw new Error('המשלוח כבר לא משויך אליך.');
+        }
+        if (String(latest?.status ?? '').toLowerCase() === 'completed') {
+          throw new Error('המשלוח כבר סומן כהושלם.');
+        }
+
+        tx.update(deliveryRef, {
+          status: 'completed',
+          completedAt: firestore.FieldValue.serverTimestamp(),
+          updatedAt: firestore.FieldValue.serverTimestamp(),
+        });
+        tx.set(
+          driverProfileRef,
+          { completedDeliveries: firestore.FieldValue.increment(1) },
+          { merge: true },
+        );
+      });
+
+      const senderId = activeDelivery.createdBy;
+      if (senderId) {
+        try {
+          const senderProfileSnap = await firestore().collection('profiles').doc(senderId).get();
+          const senderToken = senderProfileSnap.exists ? senderProfileSnap.data()?.fcmToken : undefined;
+          if (senderToken) {
+            await sendPushNotification(
+              String(senderToken),
+              'החבילה הגיעה! ✅',
+              'המשלוח הסתיים בהצלחה. נשמח אם תדרג את השליח.',
+              { type: 'DELIVERY_COMPLETED', deliveryId: String(deliveryId) },
+            );
+          }
+        } catch (pushError) {
+          console.warn('[Home] completion push failed:', pushError);
+        }
+      }
+
       setVerifySuccess(true);
       setTimeout(() => {
         setVerifyModalVisible(false);
         setVerifyCode('');
         setVerifySuccess(false);
-        setActiveDelivery(null);
+        animateJobSheet(false);
       }, 700);
     } catch (error: any) {
-      // השארת המודאל פתוח והקלט קיים, כדי לאפשר נסיון חוזר
-      Alert.alert('שגיאה', `לא הצלחנו לעדכן את הסטטוס: ${error.message || 'נסה שוב'}`);
+      Alert.alert('שגיאה', error?.message ?? 'לא הצלחנו להשלים את המשלוח.');
     } finally {
       setVerifyLoading(false);
+    }
+  };
+
+  const getCurrentCoordinates = async (): Promise<{ lat: number; lng: number }> => {
+    if (Platform.OS === 'android') {
+      const granted = await PermissionsAndroid.request(
+        PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
+      );
+      if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
+        throw new Error('נדרשת הרשאת מיקום כדי לדווח על תקלה.');
+      }
+    }
+
+    return new Promise((resolve, reject) => {
+      Geolocation.getCurrentPosition(
+        (position) => {
+          resolve({
+            lat: position.coords.latitude,
+            lng: position.coords.longitude,
+          });
+        },
+        (error) => reject(new Error(error.message || 'נכשל באיתור מיקום נוכחי')),
+        {
+          enableHighAccuracy: true,
+          timeout: 15000,
+          maximumAge: 5000,
+          forceRequestLocation: true,
+        },
+      );
+    });
+  };
+
+  const openMapsSearch = (address: string) => {
+    const url = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`;
+    Linking.openURL(url);
+  };
+
+  const handleRescueRelist = (d: Delivery) => {
+    const currentUid = auth().currentUser?.uid;
+    if (!currentUid || d.assignedDriverId !== currentUid) return;
+
+    Alert.alert(
+      'דיווח תקלה',
+      'המשלוח יוחזר כמשימת חילוץ ויוסר מרשימת המשובצים שלך. להמשיך?',
+      [
+        { text: 'ביטול', style: 'cancel' },
+        {
+          text: 'אישור',
+          style: 'destructive',
+          onPress: async () => {
+            setRescuingJobId(d.id);
+            try {
+              const coords = await getCurrentCoordinates();
+              const deliveryRef = firestore().collection('deliveries').doc(d.id);
+              const driverProfileRef = firestore().collection('profiles').doc(currentUid);
+
+              let senderIdForPush: string | null = null;
+              await firestore().runTransaction(async (tx) => {
+                const [deliverySnap, driverProfileSnap] = await Promise.all([
+                  tx.get(deliveryRef),
+                  tx.get(driverProfileRef),
+                ]);
+
+                if (!deliverySnap.exists) throw new Error('משלוח לא נמצא');
+                const latest = deliverySnap.data() as any;
+                if ((latest?.assignedDriverId ?? null) !== currentUid) {
+                  throw new Error('המשלוח כבר לא משויך אליך.');
+                }
+                if (String(latest?.status ?? '').toLowerCase() === 'completed') {
+                  throw new Error('לא ניתן לדווח על תקלה במשלוח שהושלם.');
+                }
+
+                senderIdForPush = typeof latest?.createdBy === 'string' ? latest.createdBy : null;
+                const profileData = driverProfileSnap.exists ? (driverProfileSnap.data() as any) : {};
+                const existingAverage = Number(profileData?.averageRating ?? 0);
+                const adjustedAverage = Math.max(0, existingAverage - 0.5);
+                const driverPhone =
+                  String(profileData?.phone || auth().currentUser?.phoneNumber || '').trim() || null;
+
+                tx.update(deliveryRef, {
+                  status: 'rescue_pending',
+                  assignedDriverId: null,
+                  pickupLocation: {
+                    lat: coords.lat,
+                    lng: coords.lng,
+                    address: 'Breakdown Location - Needs Rescue',
+                  },
+                  isRescue: true,
+                  originalDriverPhone: driverPhone,
+                  updatedAt: firestore.FieldValue.serverTimestamp(),
+                });
+
+                tx.set(
+                  driverProfileRef,
+                  {
+                    lastCancellationAt: firestore.FieldValue.serverTimestamp(),
+                    averageRating: adjustedAverage,
+                    rescueLockUntil: Date.now() + 4 * 60 * 60 * 1000,
+                    isLockedForRescue: true,
+                  },
+                  { merge: true },
+                );
+              });
+
+              if (senderIdForPush) {
+                try {
+                  const senderProfileSnap = await firestore()
+                    .collection('profiles')
+                    .doc(senderIdForPush)
+                    .get();
+                  const senderToken = senderProfileSnap.exists
+                    ? senderProfileSnap.data()?.fcmToken
+                    : undefined;
+                  if (senderToken) {
+                    await sendPushNotification(
+                      String(senderToken),
+                      'עדכון: תקלה במשלוח',
+                      "הנהג דיווח על תקלה. סימנו את המשלוח כ'משימת חילוץ' למציאת מחליף ממיקומו הנוכחי.",
+                      { type: 'RESCUE_RELISTED', deliveryId: String(d.id) },
+                    );
+                  }
+                } catch (pushError) {
+                  console.warn('[Home] rescue push failed:', pushError);
+                }
+              }
+
+              Alert.alert('עודכן', 'המשלוח הוחזר כמשימת חילוץ וממתין לנהג מחליף.');
+              animateJobSheet(false);
+            } catch (e: any) {
+              Alert.alert('שגיאה', e?.message ?? 'לא הצלחנו להחזיר את המשלוח לחילוץ.');
+            } finally {
+              setRescuingJobId(null);
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  const dialSender = (phone?: string) => {
+    const digits = String(phone || '').replace(/\D/g, '');
+    if (!digits) {
+      Alert.alert('אין מספר', 'לא נמצא מספר טלפון של השולח.');
+      return;
+    }
+    Linking.openURL(`tel:${digits}`);
+  };
+
+  const handleDriverJobPrimaryAction = async () => {
+    if (!activeDelivery) return;
+    const currentId = activeDelivery.id;
+    const currentStatus = activeDelivery.status;
+
+    if (currentStatus === 'picked_up') {
+      const code = getExpectedPinDigits(activeDelivery);
+      if (code.length !== 4) {
+        Alert.alert(
+          'אין קוד אימות',
+          'למשלוח זה לא הוגדר קוד אימות. יש לבקש מהשולח לשלוח את הקוד למקבל.',
+        );
+        return;
+      }
+      openVerifyModal();
+      return;
+    }
+
+    setConfirmActionLoading(true);
+    try {
+      await firestore().collection('deliveries').doc(currentId).update({ status: 'picked_up' });
+    } catch (error: any) {
+      console.error('Firestore Update Failed:', error.message);
+      Alert.alert('שגיאה', `לא הצלחנו לעדכן את הסטטוס: ${error.message}`);
+    } finally {
+      setConfirmActionLoading(false);
     }
   };
 
@@ -721,6 +1255,27 @@ useEffect(() => {
   }
 };
 
+  const focusOnTrip = (t: Trip) => {
+    const o = t.originLatLng ? { latitude: t.originLatLng.lat, longitude: t.originLatLng.lng } : null;
+    const d = t.destinationLatLng ? { latitude: t.destinationLatLng.lat, longitude: t.destinationLatLng.lng } : null;
+    if (o && d && mapRef.current) {
+      mapRef.current.fitToCoordinates(
+        [o, d],
+        { edgePadding: { top: 80, right: 80, bottom: 80, left: 80 }, animated: true }
+      );
+    } else if (o && mapRef.current) {
+      mapRef.current.animateToRegion(
+        { latitude: o.latitude, longitude: o.longitude, latitudeDelta: 0.04, longitudeDelta: 0.04 },
+        400
+      );
+    }
+  };
+
+  const compactPlaceLabel = useCallback((value: string): string => {
+    const trimmed = String(value || '').trim();
+    if (!trimmed) return '—';
+    return trimmed.split(',')[0].trim();
+  }, []);
 
   const darkMapStyle = [
     { elementType: 'geometry', stylers: [{ color: '#1a1a1a' }] },
@@ -775,47 +1330,61 @@ useEffect(() => {
     latitudeDelta: 2.5,
     longitudeDelta: 2.5,
   }}
+  onRegionChangeComplete={(region) => setMapRegion(region)}
   showsUserLocation={true}
 >
-  {/* משימה פעילה (Active Delivery Mode) */}
+  {/* משימות משובצות — מסלול למשלוח הנבחר; סימונים משניים לשאר */}
   {activeDelivery ? (
     <>
-      {/* המרקר של היעד הנוכחי - משתנה דינמית בין איסוף למסירה */}
-      <Marker
-        key="active-target"
-        coordinate={
-          activeDelivery.status === 'in_progress'
-            ? (activeDelivery.originLatLng ? { latitude: activeDelivery.originLatLng.lat, longitude: activeDelivery.originLatLng.lng } : activeDelivery.originCoord)
-            : (activeDelivery.destinationLatLng ? { latitude: activeDelivery.destinationLatLng.lat, longitude: activeDelivery.destinationLatLng.lng } : activeDelivery.destinationCoord)
-        }
-        title={activeDelivery.status === 'in_progress' ? 'נווט לאיסוף החבילה' : 'נווט ליעד המסירה'}
-        pinColor={activeDelivery.status === 'in_progress' ? COLORS.primary : 'green'}
-      />
-      
-      {/* כאן השינוי: מחליפים את ה-Polyline ב-MapViewDirections */}
-{userLocation && activeDelivery && (
+      {assignedDeliveries
+        .filter((d) => d.id !== activeDelivery.id)
+        .map((d) => {
+          const c = getDriverRouteDestination(d);
+          if (!c) return null;
+          return (
+            <Marker
+              key={`assigned-other-${d.id}`}
+              coordinate={c}
+              pinColor="#888"
+              opacity={0.75}
+              title={d.title || 'משלוח נוסף'}
+            />
+          );
+        })}
+
+      {(() => {
+        const mainCoord = getDriverRouteDestination(activeDelivery);
+        if (!mainCoord) return null;
+        const pickupLeg = activeDelivery.status !== 'picked_up';
+        return (
+          <Marker
+            key={`active-target-${activeDelivery.id}`}
+            coordinate={mainCoord}
+            title={pickupLeg ? 'נווט לאיסוף החבילה' : 'נווט ליעד המסירה'}
+            pinColor={pickupLeg ? COLORS.primary : '#2E7D32'}
+          />
+        );
+      })()}
+
+      {userLocation && activeDelivery && getDriverRouteDestination(activeDelivery) && (
         <MapViewDirections
+          key={`dir-${activeDelivery.id}-${activeDelivery.status}`}
           origin={{ latitude: userLocation.latitude, longitude: userLocation.longitude }}
-          destination={
-            activeDelivery.status === 'in_progress'
-              ? (activeDelivery.originCoord || { latitude: activeDelivery.originLatLng.lat, longitude: activeDelivery.originLatLng.lng })
-              : (activeDelivery.destinationCoord || { latitude: activeDelivery.destinationLatLng.lat, longitude: activeDelivery.destinationLatLng.lng })
-          }
+          destination={getDriverRouteDestination(activeDelivery)!}
           apikey={GOOGLE_MAPS_APIKEY}
           strokeWidth={6}
           strokeColor={COLORS.primary}
           mode="DRIVING"
           onReady={(result) => {
-            // מרחק בק\"מ ליעד (לאפשר לוגיקת קרבה)
             if (typeof result.distance === 'number') {
               setDistanceToTargetKm(result.distance);
             } else {
               setDistanceToTargetKm(null);
             }
 
-            // זה גורם למפה להתמקד בדיוק על המסלול (נהג + יעד)
+            const bottomPad = jobSheetExpanded ? JOB_SHEET_EXPANDED + 100 : 220;
             mapRef.current?.fitToCoordinates(result.coordinates, {
-              edgePadding: { top: 50, right: 50, bottom: 250, left: 50 },
+              edgePadding: { top: 50, right: 50, bottom: bottomPad, left: 50 },
               animated: true,
             });
           }}
@@ -831,7 +1400,7 @@ useEffect(() => {
             ? { latitude: d.originLatLng.lat, longitude: d.originLatLng.lng }
             : d.originCoord;
 
-          if (!coord) return null;
+          if (!coord || !shouldShowDiscoveryMarkers || !isCoordInVisibleRegion(coord)) return null;
           const iconUri = markerIconById[d.id];
 
           if (Platform.OS === 'android' && iconUri) {
@@ -865,32 +1434,49 @@ useEffect(() => {
           );
         })
       ) : (
-        filteredDeliveries.map(d => (
-          <React.Fragment key={d.id}>
-            {d.originCoord && (
+        rankedTripsForSender.map((t) => {
+          if (!t.originLatLng) return null;
+          const coord = { latitude: t.originLatLng.lat, longitude: t.originLatLng.lng };
+          if (!shouldShowDiscoveryMarkers || !isCoordInVisibleRegion(coord)) return null;
+          const driverPhoto = t.driverId ? profilePhotoByUid[t.driverId] : undefined;
+          const tripIconUri = tripMarkerIconById[t.id];
+          if (Platform.OS === 'android' && tripIconUri) {
+            return (
               <Marker
-                coordinate={d.originCoord}
-                title={d.title}
-                description={`מ${d.origin} אל ${d.destination}`}
+                key={`trip-driver-${t.id}`}
+                coordinate={coord}
+                anchor={{ x: 0.5, y: 0.5 }}
+                image={{ uri: tripIconUri }}
+                onPress={() => {
+                  focusOnTrip(t);
+                  focusSenderTripCard(t.id);
+                }}
               />
-            )}
-            {d.destinationCoord && (
-              <Marker
-                coordinate={d.destinationCoord}
-                pinColor="green"
-                title={`${d.title} - יעד`}
-                description={d.destination}
-              />
-            )}
-            {d.originCoord && d.destinationCoord && (
-              <Polyline
-                coordinates={[d.originCoord, d.destinationCoord]}
-                strokeWidth={4}
-                strokeColor={COLORS.primary}
-              />
-            )}
-          </React.Fragment>
-        ))
+            );
+          }
+          return (
+            <Marker
+              key={`trip-driver-${t.id}`}
+              coordinate={coord}
+              anchor={{ x: 0.5, y: 0.5 }}
+              tracksViewChanges={false}
+              onPress={() => {
+                focusOnTrip(t);
+                focusSenderTripCard(t.id);
+              }}
+            >
+              <View style={styles.tripDriverMarkerWrap}>
+                {driverPhoto ? (
+                  <Image source={{ uri: driverPhoto }} style={styles.tripDriverMarkerImage} />
+                ) : (
+                  <View style={[styles.tripDriverMarkerImage, styles.tripDriverMarkerFallback]}>
+                    <Icon name="account" size={18} color={COLORS.textSecondary} />
+                  </View>
+                )}
+              </View>
+            </Marker>
+          );
+        })
       )}
     </>
   )}
@@ -898,7 +1484,14 @@ useEffect(() => {
 {/* offscreen renderer: מייצר PNG markers לאנדרואיד */}
 {Platform.OS === 'android' && userProfile?.role === 'driver' && (
   <View pointerEvents="none" style={styles.offscreenMarkerFactory}>
-    {filteredDrivers.map(d => (
+    {filteredDrivers
+      .filter((d) => {
+        const coord = d.originLatLng
+          ? { latitude: d.originLatLng.lat, longitude: d.originLatLng.lng }
+          : d.originCoord;
+        return !!coord && shouldShowDiscoveryMarkers && isCoordInVisibleRegion(coord);
+      })
+      .map(d => (
       <ViewShot
         key={`shot-${d.id}`}
         ref={r => {
@@ -917,11 +1510,49 @@ useEffect(() => {
     ))}
   </View>
 )}
+{Platform.OS === 'android' && userProfile?.role === 'sender' && (
+  <View pointerEvents="none" style={styles.offscreenMarkerFactory}>
+    {rankedTripsForSender
+      .filter((t) => {
+        if (!t.originLatLng) return false;
+        const coord = { latitude: t.originLatLng.lat, longitude: t.originLatLng.lng };
+        return shouldShowDiscoveryMarkers && isCoordInVisibleRegion(coord);
+      })
+      .map((t) => {
+      const driverPhoto = t.driverId ? profilePhotoByUid[t.driverId] : undefined;
+      return (
+        <ViewShot
+          key={`trip-shot-${t.id}`}
+          ref={(r) => {
+            tripMarkerShotRefs.current[t.id] = r;
+          }}
+          options={{
+            format: 'png',
+            quality: 1,
+            result: 'tmpfile',
+            width: 88,
+            height: 88,
+          }}
+        >
+          <View style={styles.tripDriverMarkerWrap}>
+            {driverPhoto ? (
+              <Image source={{ uri: driverPhoto }} style={styles.tripDriverMarkerImage} />
+            ) : (
+              <View style={[styles.tripDriverMarkerImage, styles.tripDriverMarkerFallback]}>
+                <Icon name="account" size={18} color={COLORS.textSecondary} />
+              </View>
+            )}
+          </View>
+        </ViewShot>
+      );
+    })}
+  </View>
+)}
 
 <View style={styles.overlay}>
         {/* Header - משתנה לפי סוג המשתמש */}
         <View style={styles.header}>
-          <Text style={styles.headerTitle}>Idelivery</Text>
+          <Text style={styles.headerTitle}>Fill It</Text>
         </View>
 
         <View style={styles.bottomContainer}>
@@ -929,99 +1560,118 @@ useEffect(() => {
           {/* --- ממשק מוביל (Driver) --- */}
           {userProfile?.role === 'driver' && (
             <View style={styles.driverSectionWrap}>
-              <Text style={styles.sectionTitle}>המשימות הפעילות שלי</Text>
-              <ScrollView
-                horizontal
-                style={styles.filtersContainer}
-                showsHorizontalScrollIndicator={false}
-              >
-                {myActiveTasks.length > 0 ? (
-                  myActiveTasks.map((task) => (
-                    <TouchableOpacity
-                      key={task.id}
-                      style={styles.activeTaskCard}
-                      onPress={() => navigation.navigate('ActiveDelivery', { deliveryId: task.id })}
-                    >
-                      <Text style={styles.activeTaskTitle} numberOfLines={1}>
-                        {task.title || 'משימה פעילה'}
-                      </Text>
-                      <Text style={styles.activeTaskRoute} numberOfLines={1}>
-                        {task.origin} ← {task.destination}
-                      </Text>
-                      <Text style={styles.activeTaskPrice}>₪{task.price}</Text>
-                    </TouchableOpacity>
-                  ))
-                ) : (
-                  <View style={styles.emptyContainer}>
-                    <Text style={styles.emptyText}>אין לך משימות פעילות כרגע</Text>
-                  </View>
-                )}
-              </ScrollView>
 
-              <Text style={styles.sectionTitle}>משלוחים זמינים</Text>
+
+              <Text style={styles.sectionTitle}>משלוחים</Text>
               <ScrollView
+                ref={driverCardsScrollRef}
                 horizontal
                 style={[styles.filtersContainer]}
+                contentContainerStyle={styles.horizontalCardsRtl}
                 showsHorizontalScrollIndicator={false}
                 refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
               >
-                {filteredDrivers.length > 0 ? (
-                  filteredDrivers.map(d => (
-<TouchableOpacity
-  key={d.id}
-  style={[styles.rideCard, d.status === 'rescue_pending' && styles.rideCardRescue]}
-  activeOpacity={0.9}
-  onPress={() => {
-    handleDeliveryPress(d.id);
-    focusOnDelivery(d);
-  }}
->
-  <View style={styles.rideImageWrap}>
-<Image
-  source={d.images?.[0] ? { uri: d.images[0] } : undefined}
-  style={styles.rideImage}
-  resizeMode="cover"   
-/>
-
-  </View>
-
-  <View style={styles.rideBody}>
-    {d.status === 'rescue_pending' && (
-      <View style={styles.rescueBadge}>
-        <Text style={styles.rescueBadgeText}>RESCUE MISSION ⚠️</Text>
-      </View>
-    )}
-    <Text style={styles.rideTitle} numberOfLines={1}>{d.title}</Text>
-    <Text style={styles.rideSubtitle} numberOfLines={1}>
-      {d.packageType}
-    </Text>
-    {d.status === 'rescue_pending' && userLocation && d.pickupLocation?.lat && d.pickupLocation?.lng && (
-      <Text style={styles.rescueDistanceText}>
-        מרחק לנקודת חילוץ:{' '}
-        {getHaversineKm(
-          userLocation.latitude,
-          userLocation.longitude,
-          d.pickupLocation.lat,
-          d.pickupLocation.lng,
-        ).toFixed(1)}
-        {' '}ק"מ
-      </Text>
-    )}
-
-    <View style={styles.rideFooterRow}>
-      <Text style={styles.rideMetaLeft} numberOfLines={1}>
-        {d.weight ? `${d.weight}kg` : ''}
-      </Text>
-      <Text style={styles.rideMetaRight} numberOfLines={1}>
-        ₪{d.price}
-      </Text>
-    </View>
-  </View>
-</TouchableOpacity>
-
-
-                  ))
-                ) : (
+                {assignedDeliveries.map((d) => {
+                  const isLive = d.status === 'in_progress' || d.status === 'picked_up';
+                  return (
+                    <TouchableOpacity
+                      key={`assigned-${d.id}`}
+                      style={[
+                        styles.rideCard,
+                        styles.rideCardMine,
+                        isLive && styles.rideCardMineLive,
+                        selectedAssignedId === d.id && styles.rideCardMineSelected,
+                      ]}
+                      activeOpacity={0.9}
+                      onPress={() => onAssignedRideCardPress(d.id)}
+                    >
+                      <View style={styles.rideImageWrap}>
+                        <Image
+                          source={d.images?.[0] ? { uri: d.images[0] } : undefined}
+                          style={styles.rideImage}
+                          resizeMode="cover"
+                        />
+                      </View>
+                      <View style={styles.rideBody}>
+                        <View style={styles.rideMineBadge}>
+                          <Text style={styles.rideMineBadgeText}>
+                            {isLive ? 'המשלוח שלי' : 'משובץ'}
+                          </Text>
+                        </View>
+                        <Text style={styles.rideTitle} numberOfLines={1}>
+                          {d.title}
+                        </Text>
+                        <Text style={styles.rideSubtitle} numberOfLines={1}>
+                          {d.packageType || '—'}
+                        </Text>
+                        <View style={styles.rideFooterRow}>
+                          <Text style={styles.rideMetaLeft} numberOfLines={1}>
+                            {d.weight ? `${d.weight}kg` : ''}
+                          </Text>
+                          <Text style={styles.rideMetaRight} numberOfLines={1}>
+                            ₪{d.price}
+                          </Text>
+                        </View>
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
+                {rankedDrivers.map((d) => (
+                  <TouchableOpacity
+                    key={d.id}
+                    style={[styles.rideCard, d.status === 'rescue_pending' && styles.rideCardRescue]}
+                    activeOpacity={0.9}
+                    onPress={() => {
+                      handleDeliveryPress(d.id);
+                      focusOnDelivery(d);
+                    }}
+                  >
+                    <View style={styles.rideImageWrap}>
+                      <Image
+                        source={d.images?.[0] ? { uri: d.images[0] } : undefined}
+                        style={styles.rideImage}
+                        resizeMode="cover"
+                      />
+                    </View>
+                    <View style={styles.rideBody}>
+                      {d.status === 'rescue_pending' && (
+                        <View style={styles.rescueBadge}>
+                          <Text style={styles.rescueBadgeText}>RESCUE MISSION ⚠️</Text>
+                        </View>
+                      )}
+                      <Text style={styles.rideTitle} numberOfLines={1}>
+                        {d.title}
+                      </Text>
+                      <Text style={styles.rideSubtitle} numberOfLines={1}>
+                        {d.packageType}
+                      </Text>
+                      {d.status === 'rescue_pending' &&
+                        userLocation &&
+                        d.pickupLocation?.lat &&
+                        d.pickupLocation?.lng && (
+                          <Text style={styles.rescueDistanceText}>
+                            מרחק לנקודת חילוץ:{' '}
+                            {getHaversineKm(
+                              userLocation.latitude,
+                              userLocation.longitude,
+                              d.pickupLocation.lat,
+                              d.pickupLocation.lng,
+                            ).toFixed(1)}
+                            {' '}ק"מ
+                          </Text>
+                        )}
+                      <View style={styles.rideFooterRow}>
+                        <Text style={styles.rideMetaLeft} numberOfLines={1}>
+                          {d.weight ? `${d.weight}kg` : ''}
+                        </Text>
+                        <Text style={styles.rideMetaRight} numberOfLines={1}>
+                          ₪{d.price}
+                        </Text>
+                      </View>
+                    </View>
+                  </TouchableOpacity>
+                ))}
+                {assignedDeliveries.length === 0 && rankedDrivers.length === 0 ? (
                   <View style={styles.emptyContainer}>
                     <Text style={styles.emptyText}>
                       {deliveries.length === 0
@@ -1029,69 +1679,94 @@ useEffect(() => {
                         : 'לא נמצאו משלוחים מתאימים'}
                     </Text>
                   </View>
-                )}
+                ) : null}
               </ScrollView>
             </View>
           )}
 
           {/* --- ממשק משלח (Sender) --- */}
-{/* --- ממשק משלח (Sender) --- */}
-{userProfile?.role === 'sender' && (
+          {userProfile?.role === 'sender' && (
             <View style={{ flex: 1 }}>
               
 
               {/* חלק 2: חיפוש נהגים זמינים (הקוד הקיים שלך) */}
               <Text style={styles.sectionTitle}>נהגים פנויים בדרך:</Text>
               <ScrollView
+                ref={senderTripsScrollRef}
                 horizontal
                 style={[styles.filtersContainer]}
+                contentContainerStyle={styles.horizontalCardsRtl}
                 showsHorizontalScrollIndicator={false}
                 refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
               >
-                {trips.length > 0 ? (
-                  trips.map(t => (
-                    <TouchableOpacity
+                {rankedTripsForSender.length > 0 ? (
+                  rankedTripsForSender.map(t => (
+                    <Animated.View
                       key={t.id}
-                      style={styles.Card}
-                      onPress={() =>
-                        focusOnDelivery({
-                          id: t.id,
-                          title: `${t.origin} → ${t.destination}`,
-                          origin: t.origin,
-                          destination: t.destination,
-                          originCoord: getCityCoordinates(t.origin),
-                          destinationCoord: getCityCoordinates(t.destination),
-                          price: 0,
-                          date: t.departureDate,
-                          weight: t.maxWeight,
-                          packageType: t.vehicleType,
-                        })
-                      }
+                      style={highlightedTripId === t.id ? { transform: [{ scale: tripCardPulse }] } : undefined}
                     >
-                      <View style={styles.cardHeader}>
-                        <Text style={styles.deliveryTitle}>{t.origin} → {t.destination}</Text>
-                        <Text style={styles.deliveryPrice}>{t.departureTime}</Text>
-                      </View>
-                      <View style={styles.routeContainer}>
-                        <Text style={styles.routeText}>
-                          {t.driverVehicleSubType} • {t.availableSpace} מקומות
-                        </Text>
-                      </View>
-                      <View style={styles.cardFooter}>
-                        <View style={styles.detailsContainer}>
-                          <Text style={styles.detailText}>
-                          נהג: {t.driverName}
-                          {t.driverId && typeof tripDriverRatings[t.driverId] === 'number'
-                            ? ` · ${tripDriverRatings[t.driverId].toFixed(1)} ★`
-                            : ''}
-                        </Text>
-                          <Text style={styles.detailText}>תאריך: {t.departureDate}</Text>
+                      <TouchableOpacity
+                        style={styles.Card}
+                        onPress={() => {
+                          navigation.navigate('TripDetails', { tripId: t.id });
+                          focusOnTrip(t);
+                        }}
+                      >
+                        {t.driverId ? (
+                          <TouchableOpacity
+                            style={styles.tripDriverProfileRow}
+                            onPress={() =>
+                              navigation.navigate('UserProfile', {
+                                userId: t.driverId!,
+                                tripId: t.id,
+                              })
+                            }
+                            activeOpacity={0.85}
+                          >
+                            {profilePhotoByUid[t.driverId] ? (
+                              <Image
+                                source={{ uri: profilePhotoByUid[t.driverId] }}
+                                style={styles.tripDriverProfileImage}
+                                resizeMode="cover"
+                              />
+                            ) : (
+                              <View style={[styles.tripDriverProfileImage, styles.tripDriverProfileFallback]}>
+                                <Icon name="account" size={16} color={COLORS.textSecondary} />
+                              </View>
+                            )}
+                            <View style={styles.tripDriverProfileMeta}>
+                              <Text style={styles.tripDriverProfileName} numberOfLines={1}>
+                                {t.driverName || 'נהג'}
+                              </Text>
+                              <Text style={styles.tripDriverProfileRating} numberOfLines={1}>
+                                {typeof tripDriverRatings[t.driverId] === 'number'
+                                  ? `${tripDriverRatings[t.driverId].toFixed(1)} ★`
+                                  : 'דירוג חדש'}
+                              </Text>
+                            </View>
+                          </TouchableOpacity>
+                        ) : null}
+                        <View style={styles.cardHeader}>
+                          <Text style={styles.deliveryTitle} numberOfLines={1}>
+                            {compactPlaceLabel(t.origin)} ← {compactPlaceLabel(t.destination)}
+                          </Text>
                         </View>
-                        <View style={styles.typeTag}>
-                          <Text style={styles.typeTagText}>{t.vehicleType}</Text>
+                        <View style={styles.routeContainer}>
+                          <Text style={styles.routeText}>
+                            {t.driverVehicleSubType} • {t.availableSpace} מקומות
+                          </Text>
+                          <Text style={styles.tripTimeText}>{t.departureTime}</Text>
                         </View>
-                      </View>
-                    </TouchableOpacity>
+                        <View style={styles.cardFooter}>
+                          <View style={styles.detailsContainer}>
+                            <Text style={styles.detailText}>{t.departureDate}</Text>
+                          </View>
+                          <View style={styles.typeTag}>
+                            <Text style={styles.typeTagText}>{t.vehicleType}</Text>
+                          </View>
+                        </View>
+                      </TouchableOpacity>
+                    </Animated.View>
                   ))
                 ) : (
                   <View style={styles.emptyContainer}>
@@ -1101,102 +1776,6 @@ useEffect(() => {
               </ScrollView>
             </View>
           )}
-
-{activeDelivery && (
-  <View style={styles.activeDeliveryOverlay}>
-    <View style={styles.headerRow}>
-      <Text style={styles.stepTitle}>
-        {activeDelivery.status === 'in_progress' ? 'איסוף חבילה' : 'מסירת חבילה'}
-      </Text>
-      <View style={styles.priceBadge}>
-        <Text style={styles.priceText}>₪{activeDelivery.price}</Text>
-      </View>
-    </View>
-
-    <Text style={styles.targetAddress} numberOfLines={2}>
-      {activeDelivery.status === 'in_progress' ? activeDelivery.origin : activeDelivery.destination}
-    </Text>
-
-    <View style={styles.actionButtons}>
-      <TouchableOpacity
-        style={confirmActionLoading ? [styles.primaryAction, styles.primaryActionDisabled] : styles.primaryAction}
-        onPress={async () => {
-          if (!activeDelivery) return;
-          const currentId = activeDelivery.id;
-          const currentStatus = activeDelivery.status;
-
-          if (currentStatus === 'picked_up') {
-            if (!activeDelivery.deliveryCode || activeDelivery.deliveryCode.length !== 4) {
-              Alert.alert(
-                'אין קוד אימות',
-                'למשלוח זה לא הוגדר קוד אימות. יש לבקש מהשולח לשלוח את הקוד למקבל.'
-              );
-              return;
-            }
-            openVerifyModal();
-            return;
-          }
-
-          // שלב "הגעתי לאיסוף" זמין רק כאשר הנהג קרוב לנקודת האיסוף (MapViewDirections או Haversine fallback)
-          if (currentStatus === 'in_progress') {
-            const targetCoord =
-              activeDelivery.originCoord ||
-              (activeDelivery.originLatLng && {
-                latitude: activeDelivery.originLatLng.lat,
-                longitude: activeDelivery.originLatLng.lng,
-              });
-            const distKm =
-              distanceToTargetKm ??
-              (userLocation && targetCoord
-                ? getHaversineKm(
-                    userLocation.latitude,
-                    userLocation.longitude,
-                    targetCoord.latitude,
-                    targetCoord.longitude
-                  )
-                : null);
-            if (distKm == null || distKm >= 0.5) {
-              Alert.alert('עדיין בדרך', 'כדי לאשר איסוף, התקרב לנקודת האיסוף (פחות מ-500 מטר).');
-              return;
-            }
-          }
-
-          const nextStatus = 'picked_up';
-          setConfirmActionLoading(true);
-          try {
-            await firestore()
-              .collection('deliveries')
-              .doc(currentId)
-              .update({ status: nextStatus });
-            setActiveDelivery({ ...activeDelivery, status: nextStatus });
-          } catch (error: any) {
-            console.error('Firestore Update Failed:', error.message);
-            const doc = await firestore().collection('deliveries').doc(currentId).get();
-            if (doc.exists) {
-              setActiveDelivery({ id: doc.id, ...doc.data() } as Delivery);
-            }
-            Alert.alert('שגיאה', `לא הצלחנו לעדכן את הסטטוס: ${error.message}`);
-          } finally {
-            setConfirmActionLoading(false);
-          }
-        }}
-        disabled={confirmActionLoading}
-      >
-        {confirmActionLoading ? (
-          <ActivityIndicator size="small" color="white" />
-        ) : (
-          <Text style={styles.actionText}>
-            {activeDelivery.status === 'in_progress' ? 'אישרתי איסוף' : 'אישרתי מסירה'}
-          </Text>
-        )}
-      </TouchableOpacity>
-      
-      <TouchableOpacity style={styles.secondaryAction} onPress={() => Linking.openURL(`tel:${activeDelivery.createdByPhone}`)}>
-        <Icon name="phone" size={24} color="white" />
-      </TouchableOpacity>
-    </View>
-  </View>
-)}
 
           {/* Verify Delivery Modal (driver OTP) */}
           <Modal
@@ -1215,7 +1794,7 @@ useEffect(() => {
                   </>
                 ) : (
                   <>
-                    <Text style={styles.verifyModalTitle}>Verify Delivery</Text>
+                    <Text style={styles.verifyModalTitle}>אימות משלוח</Text>
                     <Text style={styles.verifyModalHint}>הזן את הקוד בן 4 הספרות שקיבלת מהמקבל</Text>
                     <TextInput
                       ref={verifyInputRef}
@@ -1240,7 +1819,7 @@ useEffect(() => {
                       {verifyLoading ? (
                         <ActivityIndicator size="small" color="#fff" />
                       ) : (
-                        <Text style={styles.verifyModalButtonText}>Verify & Complete</Text>
+                        <Text style={styles.verifyModalButtonText}>אימות והשלמה</Text>
                       )}
                     </TouchableOpacity>
                     <TouchableOpacity
@@ -1248,7 +1827,7 @@ useEffect(() => {
                       onPress={closeVerifyModal}
                       disabled={verifyLoading}
                     >
-                      <Text style={styles.verifyModalCancelText}>Cancel</Text>
+                      <Text style={styles.verifyModalCancelText}>ביטול</Text>
                     </TouchableOpacity>
                   </>
                 )}
@@ -1303,6 +1882,164 @@ useEffect(() => {
           )}
 
         </View>
+
+        {assignedDeliveries.length > 0 && activeDelivery && (
+          <View
+            style={[
+              styles.driverJobsDock,
+              {
+                paddingLeft: Math.max(insets.left, 0),
+                paddingRight: Math.max(insets.right, 0),
+              },
+            ]}
+            pointerEvents="box-none"
+          >
+            <Animated.View
+              style={[
+                styles.driverJobSheetDetail,
+                {
+                  height: sheetDetailHeight,
+                },
+              ]}
+            >
+              <View style={styles.driverSheetGrabberWrap}>
+                <View style={styles.driverSheetGrabber} />
+                <TouchableOpacity
+                  onPress={() => animateJobSheet(!jobSheetExpandedRef.current)}
+                  style={styles.driverSheetCollapseHit}
+                  hitSlop={{ top: 10, bottom: 10, left: 20, right: 20 }}
+                  accessibilityLabel={jobSheetExpanded ? 'כווץ פרטי משלוח' : 'הרחב פרטי משלוח'}
+                >
+                  <Icon
+                    name={jobSheetExpanded ? 'chevron-down' : 'chevron-up'}
+                    size={24}
+                    color={COLORS.primary}
+                  />
+                </TouchableOpacity>
+              </View>
+
+              <ScrollView
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={styles.driverJobSheetScrollContent}
+                bounces={false}
+              >
+                <View style={styles.jobDetailHeaderRow}>
+                  <Text style={styles.jobDetailTitle} numberOfLines={2}>
+                    {activeDelivery.title || 'משלוח'}
+                  </Text>
+                  <View
+                    style={[
+                      styles.jobStatusPill,
+                      activeDelivery.status === 'picked_up' && styles.jobStatusPillDeliver,
+                      (activeDelivery.status === 'in_progress' || activeDelivery.status === 'active') &&
+                        styles.jobStatusPillPickup,
+                    ]}
+                  >
+                    <Text style={styles.jobStatusPillText}>
+                      {activeDelivery.status === 'picked_up'
+                        ? 'בדרך למסירה'
+                        : activeDelivery.status === 'in_progress'
+                          ? 'בדרך לאיסוף'
+                          : 'משובץ — לפני איסוף'}
+                    </Text>
+                  </View>
+                </View>
+
+                <Text style={styles.jobDetailPrice}>₪{activeDelivery.price}</Text>
+
+                <TouchableOpacity
+                  style={styles.jobMoreBtn}
+                  onPress={openActiveDeliveryDetails}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.jobMoreBtnText}>עוד — דף מלא של המשלוח</Text>
+                  <Icon name="chevron-left" size={20} color="#0D9488" />
+                </TouchableOpacity>
+
+                <View style={styles.jobAddressBlock}>
+                  <Text style={styles.jobAddressLabel}>נקודת איסוף</Text>
+                  <Text style={styles.jobAddressText} numberOfLines={3}>
+                    {activeDelivery.origin}
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.jobNavBtn}
+                    onPress={() => openMapsSearch(activeDelivery.origin)}
+                    activeOpacity={0.85}
+                  >
+                    <Icon name="navigation" size={18} color="#0A0F12" />
+                    <Text style={styles.jobNavBtnText}>נווט לאיסוף</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <View style={styles.jobAddressBlock}>
+                  <Text style={styles.jobAddressLabel}>יעד למסירה</Text>
+                  <Text style={styles.jobAddressText} numberOfLines={3}>
+                    {activeDelivery.destination}
+                  </Text>
+                  <TouchableOpacity
+                    style={[styles.jobNavBtn, styles.jobNavBtnSecondary]}
+                    onPress={() => openMapsSearch(activeDelivery.destination)}
+                    activeOpacity={0.85}
+                  >
+                    <Icon name="flag-checkered" size={18} color="#0A0F12" />
+                    <Text style={styles.jobNavBtnText}>נווט ליעד</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <View style={styles.jobActionsRow}>
+                  <TouchableOpacity
+                    style={styles.jobIconCircle}
+                    onPress={() => dialSender(activeDelivery.createdByPhone)}
+                    activeOpacity={0.85}
+                  >
+                    <Icon name="phone" size={22} color={COLORS.primary} />
+                  </TouchableOpacity>
+                </View>
+
+                <TouchableOpacity
+                  style={
+                    confirmActionLoading
+                      ? [styles.jobPrimaryBtn, styles.jobPrimaryBtnDisabled]
+                      : styles.jobPrimaryBtn
+                  }
+                  onPress={handleDriverJobPrimaryAction}
+                  disabled={confirmActionLoading}
+                  activeOpacity={0.9}
+                >
+                  {confirmActionLoading ? (
+                    <ActivityIndicator size="small" color="#0A0F12" />
+                  ) : (
+                    <Text style={styles.jobPrimaryBtnText}>
+                      {activeDelivery.status === 'picked_up'
+                        ? 'אישור מסירה עם קוד'
+                        : 'אישרתי איסוף מהשולח'}
+                    </Text>
+                  )}
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[
+                    styles.jobRescueBtn,
+                    rescuingJobId === activeDelivery.id && styles.jobPrimaryBtnDisabled,
+                  ]}
+                  onPress={() => handleRescueRelist(activeDelivery)}
+                  disabled={rescuingJobId === activeDelivery.id}
+                  activeOpacity={0.9}
+                >
+                  {rescuingJobId === activeDelivery.id ? (
+                    <ActivityIndicator size="small" color="#fff" />
+                  ) : (
+                    <>
+                      <Icon name="alert-octagon-outline" size={20} color="#fff" />
+                      <Text style={styles.jobRescueBtnText}>דווח תקלה והחזר לחילוץ</Text>
+                    </>
+                  )}
+                </TouchableOpacity>
+              </ScrollView>
+            </Animated.View>
+          </View>
+        )}
       </View>
     </View>
   );
@@ -1326,11 +2063,9 @@ const styles = StyleSheet.create({
   },
 
   overlay: {
-    bottom: 0,
-    left: 0,
-    right: 0,
-    height: '100%',
+    ...StyleSheet.absoluteFillObject,
     backgroundColor: 'transparent',
+    pointerEvents: 'box-none',
   },
 
   bottomContainer: {
@@ -1388,6 +2123,10 @@ const styles = StyleSheet.create({
   filtersContainer: {
     paddingHorizontal: SPACING.xl,
     marginBottom: SPACING.md,
+  },
+  horizontalCardsRtl: {
+    flexDirection: 'row-reverse',
+    paddingHorizontal: SPACING.xs,
   },
 
   filterButton: {
@@ -1553,36 +2292,86 @@ dotActive: {
 
     marginBottom: SPACING.md,
     marginRight: SPACING.lg,
-    width: 200,
+    width: 196,
+    paddingTop: 6,
+    paddingBottom: 6,
+  },
+  tripDriverProfileRow: {
+    alignSelf: 'center',
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 999,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    marginBottom: SPACING.sm,
+    maxWidth: '92%',
+  },
+  tripDriverProfileImage: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: COLORS.border,
+  },
+  tripDriverProfileFallback: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tripDriverProfileMeta: {
+    marginRight: 8,
+    alignItems: 'flex-end',
+    flexShrink: 1,
+  },
+  tripDriverProfileName: {
+    ...TYPO.smBold,
+    color: COLORS.textPrimary,
+    textAlign: 'right',
+    maxWidth: 150,
+  },
+  tripDriverProfileRating: {
+    ...TYPO.xs,
+    color: COLORS.textSecondary,
+    textAlign: 'right',
+    marginTop: 1,
   },
 
   cardHeader: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    marginBottom: SPACING.md,
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    marginBottom: SPACING.sm,
   },
 
   deliveryTitle: {
-    ...TYPO.bodyBold,
+    ...TYPO.sm,
     color: COLORS.textPrimary,
     flex: 1,
     textAlign: 'right',
+    marginLeft: 0,
+    fontWeight: '700',
   },
 
   deliveryPrice: {
-    ...TYPO.h3,
-    color: COLORS.success,
+    ...TYPO.smBold,
+    color: COLORS.primary,
   },
 
   routeContainer: {
-    marginBottom: SPACING.md,
+    marginBottom: SPACING.sm,
   },
 
   routeText: {
     ...TYPO.sm,
     color: COLORS.primary,
     textAlign: 'right',
+  },
+  tripTimeText: {
+    ...TYPO.xs,
+    color: COLORS.textSecondary,
+    textAlign: 'right',
+    marginTop: 4,
   },
 
   cardFooter: {
@@ -1599,6 +2388,7 @@ dotActive: {
     ...TYPO.xs,
     color: COLORS.textSecondary,
     textAlign: 'right',
+    opacity: 0.9,
   },
 
   typeTag: {
@@ -1612,6 +2402,28 @@ dotActive: {
   typeTagText: {
     ...TYPO.xsBold,
     color: COLORS.textPrimary,
+  },
+  tripDriverMarkerWrap: {
+    width: 78,
+    height: 78,
+    borderRadius: 39,
+    backgroundColor: COLORS.cardBackground,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 3,
+    borderColor: COLORS.primary,
+    ...SHADOW.soft,
+    elevation: SHADOW.elevation.sm,
+  },
+  tripDriverMarkerImage: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+  },
+  tripDriverMarkerFallback: {
+    backgroundColor: COLORS.border,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 
   emptyContainer: {
@@ -1850,7 +2662,7 @@ dotActive: {
 
 
 rideCard: {
-  width: 150,
+  width: 128,
   borderRadius: 18,
   backgroundColor: '#fff',
   overflow: 'hidden',
@@ -1865,11 +2677,39 @@ rideCardRescue: {
   borderColor: '#D9534F',
   backgroundColor: '#FFF5F5',
 },
-
+/** משלוחים משובצים — אותו כרטיס כמו בשוק, עם גוון ירקרק */
+rideCardMine: {
+  borderWidth: 1.5,
+  borderColor: 'rgba(46, 125, 50, 0.45)',
+  backgroundColor: '#EEF7F0',
+},
+rideCardMineLive: {
+  borderColor: 'rgba(56, 142, 60, 0.75)',
+  backgroundColor: '#E4F4E8',
+},
+rideCardMineSelected: {
+  borderWidth: 2.5,
+  borderColor: '#2E7D32',
+  ...SHADOW.soft,
+  elevation: SHADOW.elevation.lg,
+},
+rideMineBadge: {
+  alignSelf: 'flex-start',
+  backgroundColor: 'rgba(46, 125, 50, 0.9)',
+  paddingHorizontal: 8,
+  paddingVertical: 3,
+  borderRadius: 8,
+  marginBottom: 6,
+},
+rideMineBadgeText: {
+  color: '#fff',
+  fontSize: 10,
+  fontWeight: '800',
+},
 
 rideImageWrap: {
   width: '100%',
-  aspectRatio: 4 / 3,     // 👈 אחידות
+  aspectRatio: 16 / 10,
   backgroundColor: '#f2f2f2',
 },
 
@@ -1880,14 +2720,14 @@ rideImage: {
 },
 
 rideBody: {
-  paddingHorizontal: SPACING.md,
-  paddingBottom: SPACING.md,
-  paddingTop: 6,
+  paddingHorizontal: 10,
+  paddingBottom: 8,
+  paddingTop: 4,
   
 },
 
 rideTitle: {
-  fontSize: 14,
+  fontSize: 13,
   fontWeight: '800',
   color: '#111',
       textAlign: 'right',
@@ -1896,7 +2736,7 @@ rideTitle: {
 
 rideSubtitle: {
   marginTop: 2,
-  fontSize: 12,
+  fontSize: 11,
   color: 'rgba(0,0,0,0.6)',
       textAlign: 'right',
 
@@ -1975,76 +2815,197 @@ rideMetaRight: {
 
 
 
-activeDeliveryOverlay: {
+  driverJobsDock: {
     position: 'absolute',
-    bottom: Platform.OS === 'ios' ? 110 : 90, // ממוקם מעל ה-Tab Bar
-    left: SPACING.lg,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 2000,
+    elevation: 24,
+  },
+  driverJobSheetDetail: {
+    width: '100%',
+    overflow: 'hidden',
+    backgroundColor: '#1A1F24',
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(0, 179, 179, 0.45)',
+    borderLeftWidth: 0,
+    borderRightWidth: 0,
+    borderBottomWidth: 0,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.35,
+    shadowRadius: 12,
+    elevation: 20,
+  },
+  driverSheetGrabberWrap: {
+    alignItems: 'center',
+    paddingTop: SPACING.md,
+    paddingBottom: SPACING.sm,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: 'rgba(255,255,255,0.08)',
+  },
+  driverSheetGrabber: {
+    width: 44,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: 'rgba(0, 179, 179, 0.45)',
+  },
+  driverSheetCollapseHit: {
+    position: 'absolute',
     right: SPACING.lg,
-    backgroundColor: 'white',
-    borderRadius: 24,
-    padding: 20,
-    zIndex: 1000,
-    // צל בסגנון Uber שנותן תחושת עומק
-    ...SHADOW.large, 
-    elevation: 12,
+    top: SPACING.sm,
+    padding: SPACING.sm,
+    borderRadius: RADIUS.md,
+    backgroundColor: 'rgba(0, 179, 179, 0.12)',
   },
-  headerRow: {
+  driverJobSheetScrollContent: {
+    paddingHorizontal: SPACING.lg,
+    paddingTop: SPACING.sm,
+    paddingBottom: SPACING.xxl + 8,
+  },
+  jobDetailHeaderRow: {
     flexDirection: 'row-reverse',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 12,
+    alignItems: 'flex-start',
+    gap: SPACING.sm,
+    marginBottom: SPACING.xs,
   },
-  stepTitle: {
-    fontSize: 14,
-    fontWeight: 'bold',
-    color: COLORS.textSecondary,
+  jobDetailTitle: {
+    flex: 1,
+    ...TYPO.bodyBold,
+    color: '#F2F4F6',
     textAlign: 'right',
   },
-  priceBadge: {
-    backgroundColor: '#F0F9F4',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
+  jobStatusPill: {
+    paddingHorizontal: SPACING.md,
+    paddingVertical: 5,
+    borderRadius: RADIUS.pill,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    maxWidth: '46%',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.1)',
   },
-
-  targetAddress: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: COLORS.textPrimary,
+  jobStatusPillPickup: {
+    backgroundColor: 'rgba(255, 167, 38, 0.18)',
+    borderColor: 'rgba(255, 167, 38, 0.35)',
+  },
+  jobStatusPillDeliver: {
+    backgroundColor: 'rgba(102, 187, 106, 0.2)',
+    borderColor: 'rgba(102, 187, 106, 0.4)',
+  },
+  jobStatusPillText: {
+    ...TYPO.xsBold,
+    color: '#E8ECEF',
+    textAlign: 'center',
+  },
+  jobDetailPrice: {
+    ...TYPO.h3,
+    color: '#5EEAD4',
     textAlign: 'right',
-    marginBottom: 20,
-    lineHeight: 24,
+    marginBottom: SPACING.sm,
   },
-  actionButtons: {
+  jobMoreBtn: {
     flexDirection: 'row-reverse',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  primaryAction: {
-    backgroundColor: COLORS.primary,
-    flex: 0.8, // לוקח את רוב הרוחב
-    paddingVertical: 15,
-    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 8,
+    paddingVertical: SPACING.md,
+    paddingHorizontal: SPACING.lg,
+    marginBottom: SPACING.md,
+    borderRadius: RADIUS.lg,
+    borderWidth: 1,
+    borderColor: 'rgba(0, 179, 179, 0.5)',
+    backgroundColor: 'rgba(0, 179, 179, 0.1)',
   },
-  primaryActionDisabled: {
-    opacity: 0.7,
+  jobMoreBtnText: {
+    ...TYPO.smBold,
+    color: '#5EEAD4',
   },
-  actionText: {
-    color: 'white',
-    fontSize: 16,
-    fontWeight: 'bold',
+  jobAddressBlock: {
+    marginBottom: SPACING.md,
+    backgroundColor: 'rgba(0,0,0,0.28)',
+    borderRadius: RADIUS.lg,
+    padding: SPACING.md,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.07)',
   },
-  secondaryAction: {
-    backgroundColor: '#333',
+  jobAddressLabel: {
+    ...TYPO.xsBold,
+    color: 'rgba(255,255,255,0.55)',
+    textAlign: 'right',
+    marginBottom: SPACING.xs,
+  },
+  jobAddressText: {
+    ...TYPO.sm,
+    color: '#E8ECEF',
+    textAlign: 'right',
+    marginBottom: SPACING.sm,
+    lineHeight: 21,
+  },
+  jobNavBtn: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#00CFCF',
+    paddingVertical: SPACING.sm + 2,
+    borderRadius: RADIUS.md,
+  },
+  jobNavBtnSecondary: {
+    backgroundColor: '#0891B2',
+  },
+  jobNavBtnText: {
+    ...TYPO.smBold,
+    color: '#0A0F12',
+  },
+  jobActionsRow: {
+    flexDirection: 'row-reverse',
+    justifyContent: 'flex-end',
+    marginBottom: SPACING.md,
+  },
+  jobIconCircle: {
     width: 50,
     height: 50,
-    borderRadius: 12,
+    borderRadius: 25,
+    backgroundColor: 'rgba(0, 179, 179, 0.12)',
     alignItems: 'center',
     justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: 'rgba(0, 179, 179, 0.35)',
   },
-
+  jobPrimaryBtn: {
+    backgroundColor: '#00B3B3',
+    paddingVertical: SPACING.md + 2,
+    borderRadius: RADIUS.lg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: SPACING.sm,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.15)',
+  },
+  jobPrimaryBtnDisabled: {
+    opacity: 0.55,
+  },
+  jobPrimaryBtnText: {
+    ...TYPO.bodyBold,
+    color: '#0A0F12',
+  },
+  jobRescueBtn: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#C62828',
+    paddingVertical: SPACING.md,
+    borderRadius: RADIUS.lg,
+    marginBottom: SPACING.sm,
+  },
+  jobRescueBtnText: {
+    ...TYPO.smBold,
+    color: '#fff',
+  },
   verifyModalOverlay: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.5)',
